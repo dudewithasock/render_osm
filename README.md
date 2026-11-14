@@ -5,7 +5,7 @@ technical or artistic styles: clean cartography, blueprint, minimal posters, wat
 antique engraving, pencil sketch, neon and more. It has a Dear ImGui interface with a
 docking layout, smooth trackpad navigation, saved projects and print-resolution export.
 
-![Render OSM main window](examples/app_screenshot.jpg)
+![Render OSM main window](examples/screenshot_main_window.jpg)
 
 ## Quick start
 
@@ -25,13 +25,13 @@ tweaking). Click an image for the full size; all files are in [`examples/`](exam
 
 | | |
 |:---:|:---:|
-| <img src="examples/koeln_vintage.jpg" width="420"><br>**Köln** · Vintage | <img src="examples/koeln_neon.jpg" width="420"><br>**Köln** · Neon Night |
-| <img src="examples/aachen_pastel.jpg" width="420"><br>**Aachen** · Pastel Blocks | <img src="examples/monschau_cartographic.jpg" width="420"><br>**Monschau** · Cartographic |
+| <a href="examples/koeln_vintage.jpg"><img src="examples/koeln_vintage.jpg" width="420"></a><br>**Köln** · Vintage | <a href="examples/koeln_neon.jpg"><img src="examples/koeln_neon.jpg" width="420"></a><br>**Köln** · Neon Night |
+| <a href="examples/aachen_pastel.jpg"><img src="examples/aachen_pastel.jpg" width="420"></a><br>**Aachen** · Pastel Blocks | <a href="examples/monschau_cartographic.jpg"><img src="examples/monschau_cartographic.jpg" width="420"></a><br>**Monschau** · Cartographic |
 
 | | | |
 |:---:|:---:|:---:|
-| <img src="examples/koeln_noir.jpg" width="270"><br>**Köln** (6 km) · Noir Poster | <img src="examples/bonn_watercolor.jpg" width="270"><br>**Bonn** · Watercolor | <img src="examples/bonn_blueprint.jpg" width="270"><br>**Bonn** · Blueprint |
-| <img src="examples/aachen_pencil.jpg" width="270"><br>**Aachen** · Pencil Sketch | <img src="examples/bruehl_ivory.jpg" width="270"><br>**Brühl** · Ivory Poster | |
+| <a href="examples/koeln_noir.jpg"><img src="examples/koeln_noir.jpg" width="270"></a><br>**Köln** (6 km) · Noir Poster | <a href="examples/bonn_watercolor.jpg"><img src="examples/bonn_watercolor.jpg" width="270"></a><br>**Bonn** · Watercolor | <a href="examples/bonn_blueprint.jpg"><img src="examples/bonn_blueprint.jpg" width="270"></a><br>**Bonn** · Blueprint |
+| <a href="examples/aachen_pencil.jpg"><img src="examples/aachen_pencil.jpg" width="270"></a><br>**Aachen** · Pencil Sketch | <a href="examples/bruehl_ivory.jpg"><img src="examples/bruehl_ivory.jpg" width="270"></a><br>**Brühl** · Ivory Poster | |
 
 Each example was rendered with one command, for example:
 
@@ -39,6 +39,16 @@ Each example was rendered with one command, for example:
 python main.py render --lat 50.7340 --lon 7.1000 --width-km 2.5 --name Bonn \
        --style Watercolor --size 1440x1800 -o bonn_watercolor.png
 ```
+
+## Screenshots
+
+| | | |
+|:---:|:---:|:---:|
+| <a href="examples/screenshot_style_editor.jpg"><img src="examples/screenshot_style_editor.jpg" width="270" alt="Style editor"></a><br>**Style editor**: filter ~120 parameters; the preview re-renders as you edit | <a href="examples/screenshot_place_search.jpg"><img src="examples/screenshot_place_search.jpg" width="270" alt="Place search and region picker"></a><br>**Place search** and fine-tuning the region on the map | <a href="examples/screenshot_imgui_demo.jpg"><img src="examples/screenshot_imgui_demo.jpg" width="270" alt="Dear ImGui demo"></a><br>**Help → Dear ImGui Demo**, docked like any other panel |
+
+More: [Blueprint at 100 % zoom with the layer filter](examples/screenshot_layers_zoom.jpg) ·
+[region picker close-up](examples/screenshot_region_picker.jpg) ·
+[main window](examples/screenshot_main_window.jpg)
 
 ## The window
 
@@ -56,7 +66,7 @@ python main.py render --lat 50.7340 --lon 7.1000 --width-km 2.5 --name Bonn \
 Every panel is dockable: drag tabs to rearrange, and use *View → Restore Layout* to reset.
 **Help → Dear ImGui Demo** opens the full ImGui demo (also *ImPlot Demo*, *Style Editor*, *Metrics*).
 
-<img src="examples/region_picker.jpg" width="640" alt="Region picker">
+<img src="examples/screenshot_region_picker.jpg" width="640" alt="Region picker">
 
 *The Region Picker: drag the rectangle to move the region, drag a corner to resize it,
 Shift-drag to draw a new one. The rectangle always has the aspect ratio of the output image.*
