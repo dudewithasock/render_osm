@@ -1,0 +1,194 @@
+"""Background render engine running in a separate process.
+
+skia-python keeps the GIL while drawing, so rendering in a thread would stall the
+GUI. The engine process owns all parsed OSM data, renders on request and returns
+images through shared memory. Newer preview requests supersede older ones
+(coalescing + cooperative cancellation through a shared job id).
+"""
+from __future__ import annotations
+
+import multiprocessing as mp
+import queue
+import threading
+import time
+import traceback
+from collections import OrderedDict
+from multiprocessing import shared_memory
+from pathlib import Path
+
+import numpy as np
+
+
+# ============================================================================================= worker side
+def _worker_main(cmd_q, res_q, current_preview, export_cancel):  # pragma: no cover - runs in subprocess
+    from geo import Region
+    from osm import parse
+    from render.renderer import RenderCancelled, Renderer
+
+    parsed: OrderedDict[str, dict] = OrderedDict()
+
+    def load(files: dict[str, str]):
+        dicts = []
+        for group, path in files.items():
+            key = f"{group}|{path}"
+            if key in parsed:
+                parsed.move_to_end(key)
+            else:
+                parsed[key] = parse.parse_file(Path(path), group)
+                while len(parsed) > 40:
+                    parsed.popitem(last=False)
+            dicts.append(parsed[key])
+        return parse.merge_layers(dicts)
+
+    while True:
+        cmd = cmd_q.get()
+        pending = [cmd]
+        while True:
+            try:
+                pending.append(cmd_q.get_nowait())
+            except queue.Empty:
+                break
+        if any(c["type"] == "quit" for c in pending):
+            return
+        renders = [c for c in pending if c["type"] == "render"]
+        others = [c for c in pending if c["type"] != "render"]
+        todo = others + renders[-1:]
+        for c in todo:
+            job = c["job"]
+            is_export = c["type"] == "export"
+            last = [0.0, ""]
+
+            def progress(frac, msg, job=job):
+                if frac - last[0] >= 0.02 or msg != last[1] or frac >= 1.0:
+                    last[0], last[1] = frac, msg
+                    res_q.put({"type": "progress", "job": job, "frac": frac, "msg": msg})
+
+            if is_export:
+                export_cancel.value = 0
+
+                def cancelled():
+                    return export_cancel.value == 1
+            else:
+                def cancelled(job=job):
+                    return current_preview.value != job
+            try:
+                if cancelled():
+                    continue
+                t0 = time.time()
+                progress(0.0, "Loading data")
+                feats = load(c["files"])
+                counts = {k: int(v.n) for k, v in feats.items()}
+                res_q.put({"type": "stats", "job": job, "counts": counts, "parse_time": time.time() - t0})
+                region = Region.from_dict(c["region"])
+                r = Renderer(feats, region, c["W"], c["H"], c["style"], c["layers"], progress, cancelled)
+                img = r.run()
+                info = {"timings": r.timings, "render_time": time.time() - t0}
+                if is_export and c.get("out_path"):
+                    progress(0.97, "Saving file")
+                    _save_image(img, c["out_path"], c.get("dpi", 300))
+                    info["saved"] = c["out_path"]
+                shm = shared_memory.SharedMemory(create=True, size=img.nbytes, track=False)
+                np.ndarray(img.shape, np.uint8, shm.buf)[:] = img
+                res_q.put({"type": "done", "job": job, "kind": c["type"], "shm": shm.name,
+                           "shape": img.shape, "info": info, "scale": c.get("scale", 1.0)})
+                shm.close()
+            except RenderCancelled:
+                res_q.put({"type": "cancelled", "job": job})
+            except Exception as ex:  # noqa: BLE001 - report everything to the GUI
+                res_q.put({"type": "error", "job": job, "error": f"{type(ex).__name__}: {ex}",
+                           "trace": traceback.format_exc()})
+
+
+def _save_image(img: np.ndarray, path: str, dpi: int):
+    from PIL import Image
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    im = Image.fromarray(img[..., :3] if p.suffix.lower() in (".jpg", ".jpeg") else img)
+    kw = {"dpi": (dpi, dpi)}
+    if p.suffix.lower() in (".jpg", ".jpeg"):
+        kw["quality"] = 94
+    elif p.suffix.lower() == ".png":
+        kw["compress_level"] = 4
+    im.save(p, **kw)
+
+
+# ============================================================================================= client side
+class EngineClient:
+    def __init__(self):
+        ctx = mp.get_context("spawn")
+        self.cmd_q = ctx.Queue()
+        self.res_q = ctx.Queue()
+        self.current_preview = ctx.Value("q", 0, lock=False)
+        self.export_cancel = ctx.Value("i", 0, lock=False)
+        self.proc = ctx.Process(target=_worker_main, name="render-engine",
+                                args=(self.cmd_q, self.res_q, self.current_preview, self.export_cancel),
+                                daemon=True)
+        self.proc.start()
+        self.events: queue.Queue = queue.Queue()
+        self._next = 0
+        self._alive = True
+        threading.Thread(target=self._listen, name="engine-listener", daemon=True).start()
+
+    def _new_job(self) -> int:
+        self._next += 1
+        return self._next
+
+    def render(self, files: dict[str, str], region: dict, W: int, H: int, style: dict, layers: dict,
+               scale: float = 1.0) -> int:
+        job = self._new_job()
+        self.current_preview.value = job
+        self.cmd_q.put({"type": "render", "job": job, "files": files, "region": region, "W": W, "H": H,
+                        "style": style, "layers": layers, "scale": scale})
+        return job
+
+    def export(self, files, region, W, H, style, layers, out_path: str, dpi: int = 300) -> int:
+        job = self._new_job()
+        self.cmd_q.put({"type": "export", "job": job, "files": files, "region": region, "W": W, "H": H,
+                        "style": style, "layers": layers, "out_path": out_path, "dpi": dpi, "scale": 1.0})
+        return job
+
+    def cancel_preview(self):
+        self.current_preview.value = -1
+
+    def cancel_export(self):
+        self.export_cancel.value = 1
+
+    def poll(self) -> list[dict]:
+        out = []
+        while True:
+            try:
+                out.append(self.events.get_nowait())
+            except queue.Empty:
+                return out
+
+    def _listen(self):
+        while self._alive:
+            try:
+                msg = self.res_q.get(timeout=0.5)
+            except queue.Empty:
+                if not self.proc.is_alive() and self._alive:
+                    self.events.put({"type": "error", "job": -1, "error": "Render engine stopped unexpectedly"})
+                    return
+                continue
+            except (EOFError, OSError):
+                return
+            if msg.get("type") == "done":
+                try:
+                    shm = shared_memory.SharedMemory(name=msg["shm"], track=False)
+                    arr = np.ndarray(msg["shape"], np.uint8, shm.buf).copy()
+                    shm.close()
+                    shm.unlink()
+                    msg["image"] = arr
+                except FileNotFoundError:
+                    msg = {"type": "error", "job": msg["job"], "error": "Lost render result"}
+            self.events.put(msg)
+
+    def shutdown(self):
+        self._alive = False
+        try:
+            self.cmd_q.put({"type": "quit"})
+            self.proc.join(timeout=2)
+        except Exception:  # noqa: BLE001
+            pass
+        if self.proc.is_alive():
+            self.proc.terminate()
