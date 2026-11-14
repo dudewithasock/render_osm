@@ -1,0 +1,118 @@
+"""Application paths and persistent application settings."""
+from __future__ import annotations
+
+import json
+import os
+import sys
+from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
+
+APP_NAME = "RenderOSM"
+APP_TITLE = "Render OSM"
+VERSION = "0.1.0"
+
+
+USER_AGENT = f"{APP_NAME}/{VERSION} (artistic OpenStreetMap renderer; python-requests)"
+
+OVERPASS_ENDPOINTS = [
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+]
+
+TILE_SERVERS = {
+    "OpenStreetMap": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+    "CARTO Light": "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
+    "CARTO Dark": "https://basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png",
+}
+
+
+def _base_dirs() -> tuple[Path, Path, Path]:
+    """(config_dir, cache_dir, default_projects_dir). RENDER_OSM_HOME overrides all."""
+    home = os.environ.get("RENDER_OSM_HOME")
+    if home:
+        b = Path(home).expanduser()
+        return b / "config", b / "cache", b / "projects"
+    user = Path.home()
+    if sys.platform == "darwin":
+        return (user / "Library/Application Support" / APP_NAME,
+                user / "Library/Caches" / APP_NAME,
+                user / "Documents" / f"{APP_NAME} Projects")
+    if sys.platform.startswith("win"):
+        appdata = Path(os.environ.get("APPDATA", user / "AppData/Roaming"))
+        local = Path(os.environ.get("LOCALAPPDATA", user / "AppData/Local"))
+        return appdata / APP_NAME, local / APP_NAME / "cache", user / "Documents" / f"{APP_NAME} Projects"
+    xdg_cfg = Path(os.environ.get("XDG_CONFIG_HOME", user / ".config"))
+    xdg_cache = Path(os.environ.get("XDG_CACHE_HOME", user / ".cache"))
+    return xdg_cfg / APP_NAME, xdg_cache / APP_NAME, user / f"{APP_NAME} Projects"
+
+
+CONFIG_DIR, CACHE_DIR, DEFAULT_PROJECTS_DIR = _base_dirs()
+OVERPASS_CACHE_DIR = CACHE_DIR / "overpass"
+TILE_CACHE_DIR = CACHE_DIR / "tiles"
+USER_STYLES_DIR = CONFIG_DIR / "styles"
+SETTINGS_FILE = CONFIG_DIR / "settings.json"
+SESSION_FILE = CONFIG_DIR / "session.json"
+PBF_DIR = CONFIG_DIR / "pbf"
+_PKG_DIR = Path(__file__).resolve().parent  # repo root
+PBF_SEARCH_DIRS = [PBF_DIR, _PKG_DIR / "downloads"]
+
+
+def ensure_dirs() -> None:
+    for d in (CONFIG_DIR, CACHE_DIR, OVERPASS_CACHE_DIR, TILE_CACHE_DIR, USER_STYLES_DIR, PBF_DIR):
+        d.mkdir(parents=True, exist_ok=True)
+
+
+@dataclass
+class AppSettings:
+    projects_dir: str = str(DEFAULT_PROJECTS_DIR)
+    overpass_url: str = OVERPASS_ENDPOINTS[0]
+    tile_server: str = "OpenStreetMap"
+    # Trackpad friendly default: two-finger scroll pans, Cmd/Ctrl + scroll zooms.
+    wheel_zooms: bool = False
+    zoom_speed: float = 1.0
+    pan_speed: float = 1.0
+    auto_render: bool = True
+    auto_fetch: bool = True
+    preview_scale: float = 0.5
+    recent_projects: list = field(default_factory=list)
+    # "auto": use a local .osm.pbf when one covers the region, otherwise Overpass
+    data_source: str = "auto"
+    pbf_files: list = field(default_factory=list)
+
+    @classmethod
+    def load(cls) -> "AppSettings":
+        s = cls()
+        try:
+            data = json.loads(SETTINGS_FILE.read_text())
+            names = {f.name for f in fields(cls)}
+            for k, v in data.items():
+                if k in names:
+                    setattr(s, k, v)
+        except (OSError, ValueError):
+            pass
+        return s
+
+    def save(self) -> None:
+        try:
+            SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            SETTINGS_FILE.write_text(json.dumps(asdict(self), indent=2))
+        except OSError:
+            pass
+
+    def discover_pbf(self) -> None:
+        """Add *.osm.pbf files found in the app's download folders and drop files that no longer exist."""
+        self.pbf_files = [f for f in self.pbf_files if os.path.isfile(f)]
+        for d in PBF_SEARCH_DIRS:
+            try:
+                for f in sorted(d.glob("*.pbf")):
+                    if str(f) not in self.pbf_files:
+                        self.pbf_files.append(str(f))
+            except OSError:
+                continue
+
+    def add_recent(self, path: str) -> None:
+        if path in self.recent_projects:
+            self.recent_projects.remove(path)
+        self.recent_projects.insert(0, path)
+        del self.recent_projects[12:]
