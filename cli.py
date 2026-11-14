@@ -1,0 +1,100 @@
+"""Headless rendering: ``python main.py render ...``
+
+Examples:
+  python main.py render --project "~/Documents/RenderOSM Projects/Koeln" -o koeln.png
+  python main.py render --lat 50.9413 --lon 6.9583 --width-km 3 --style Vintage -o koeln.png
+"""
+from __future__ import annotations
+
+import argparse
+import sys
+import time
+from pathlib import Path
+
+from config import AppSettings, ensure_dirs
+from geo import Region, expand_bbox
+from osm import overpass, parse, pbf
+from osm.layers import groups_for_layers
+from project import Project, load_project
+from render import style as S
+from render.layout import map_aspect
+from render.renderer import Renderer
+
+
+def _fetch(bbox, groups, settings: AppSettings) -> dict[str, str]:
+    files = {}
+    missing = []
+    for g in groups:
+        p = overpass.find_cached(g, bbox)
+        (missing.append(g) if p is None else files.__setitem__(g, str(p)))
+    if missing:
+        src = None
+        if settings.data_source != "overpass" and pbf.available():
+            src = next((f for f in settings.pbf_files if Path(f).is_file() and pbf.covers(f, bbox)), None)
+        if src:
+            print(f"Extracting {len(missing)} group(s) from {src} …", flush=True)
+            big = expand_bbox(bbox, frac=0.6, snap=0.01)
+            cov = pbf.coverage(src)
+            if cov:
+                big = (max(big[0], cov[0]), max(big[1], cov[1]), min(big[2], cov[2]), min(big[3], cov[3]))
+            out = pbf.extract(src, big, progress=lambda m: print("  " + m, flush=True))
+        else:
+            print(f"Downloading {', '.join(missing)} from Overpass …", flush=True)
+            out = overpass.download_groups(missing, bbox, settings.overpass_url,
+                                           status=lambda m: print("  " + m, flush=True))
+        files.update({g: str(p) for g, p in out.items() if g in groups})
+    return files
+
+
+def main(argv: list[str] | None = None):
+    ap = argparse.ArgumentParser(prog="main.py render", description="Render a map without the GUI")
+    ap.add_argument("--project", help="project folder or project.json")
+    ap.add_argument("--lat", type=float)
+    ap.add_argument("--lon", type=float)
+    ap.add_argument("--width-km", type=float, default=3.0)
+    ap.add_argument("--name", default="")
+    ap.add_argument("--style", default=None, help="built-in style name: " + ", ".join(p["name"] for p in S.PRESETS))
+    ap.add_argument("--size", default=None, help="WIDTHxHEIGHT in pixels, e.g. 3508x4961")
+    ap.add_argument("--dpi", type=int, default=None)
+    ap.add_argument("-o", "--output", required=True, help="output image (.png, .jpg, .tif)")
+    a = ap.parse_args(argv)
+
+    ensure_dirs()
+    settings = AppSettings.load()
+    settings.discover_pbf()
+    if a.project:
+        proj, _ = load_project(Path(a.project).expanduser())
+    else:
+        if a.lat is None or a.lon is None:
+            ap.error("either --project or --lat/--lon is required")
+        proj = Project()
+        proj.region = Region(a.lat, a.lon, a.width_km, a.name)
+        proj.name = a.name or "map"
+    if a.style:
+        if a.style not in S.PRESET_BY_NAME:
+            ap.error(f"unknown style {a.style!r}")
+        proj.style_name, proj.style = a.style, S.preset_params(a.style)
+    if a.size:
+        w, h = (int(v) for v in a.size.lower().split("x"))
+        proj.output.width, proj.output.height = w, h
+    if a.dpi:
+        proj.output.dpi = a.dpi
+
+    W, H = proj.output.width, proj.output.height
+    bbox = expand_bbox(proj.region.bbox(map_aspect(W, H, proj.style)))
+    files = _fetch(bbox, groups_for_layers(proj.layers), settings)
+    feats = parse.merge_layers([parse.parse_file(Path(p), g) for g, p in files.items()])
+    t = time.time()
+
+    def progress(f, msg):
+        print(f"\r  {f * 100:5.1f} %  {msg:<30}", end="", flush=True)
+
+    img = Renderer(feats, proj.region, W, H, proj.style, proj.layers, progress).run()
+    print()
+    from engine import _save_image
+    _save_image(img, a.output, proj.output.dpi)
+    print(f"Saved {a.output} ({W}×{H} px, style {proj.style_name}) in {time.time() - t:.1f}s")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
