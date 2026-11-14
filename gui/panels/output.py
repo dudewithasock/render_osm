@@ -1,0 +1,89 @@
+"""Output panel: image size, preview quality, render and export."""
+from __future__ import annotations
+
+from imgui_bundle import ImVec2, imgui
+from imgui_bundle import icons_fontawesome_6 as fa
+
+from project import SIZE_PRESETS
+
+from .common import ACCENT, em, help_marker
+
+
+class OutputPanel:
+    def __init__(self, app):
+        self.app = app
+
+    def gui(self):
+        app = self.app
+        o = app.project.output
+        imgui.separator_text(f"{fa.ICON_FA_IMAGE} Image size")
+        cur = next((lab for lab, w, h, d in SIZE_PRESETS if (w, h, d) == (o.width, o.height, o.dpi)), "Custom")
+        imgui.set_next_item_width(-1)
+        if imgui.begin_combo("##size", cur, imgui.ComboFlags_.height_large):
+            for lab, w, h, d in SIZE_PRESETS:
+                if imgui.selectable(lab, lab == cur)[0]:
+                    o.width, o.height, o.dpi = w, h, d
+                    app.on_output_changed()
+            imgui.end_combo()
+        changed = False
+        imgui.set_next_item_width(em(4.5))
+        c, w = imgui.input_int("##w", o.width, 0, 0)
+        if c:
+            o.width = max(256, min(20000, w))
+            changed = True
+        imgui.same_line()
+        imgui.text("×")
+        imgui.same_line()
+        imgui.set_next_item_width(em(4.5))
+        c, h = imgui.input_int("px##h", o.height, 0, 0)
+        if c:
+            o.height = max(256, min(20000, h))
+            changed = True
+        imgui.same_line()
+        if imgui.button("Swap"):
+            o.width, o.height = o.height, o.width
+            changed = True
+        imgui.set_next_item_width(em(4.5))
+        c, d = imgui.input_int("DPI", o.dpi, 0, 0)
+        if c:
+            o.dpi = max(30, min(1200, d))
+        imgui.same_line()
+        imgui.text_disabled(f"= {o.width / o.dpi * 2.54:.1f} × {o.height / o.dpi * 2.54:.1f} cm")
+        mp = o.width * o.height / 1e6
+        if mp > 40:
+            imgui.text_colored(ACCENT, f"{fa.ICON_FA_TRIANGLE_EXCLAMATION} {mp:.0f} MP: full renders need lots of RAM")
+        if changed:
+            app.on_output_changed()
+
+        imgui.separator_text(f"{fa.ICON_FA_PLAY} Rendering")
+        st = app.settings
+        imgui.text("Preview quality")
+        for lab, val in (("25 %", 0.25), ("50 %", 0.5), ("100 %", 1.0)):
+            imgui.same_line()
+            if imgui.radio_button(lab, abs(st.preview_scale - val) < 1e-3):
+                st.preview_scale = val
+                app.on_output_changed()
+        help_marker("Previews are rendered at a fraction of the final size (everything scales "
+                    "proportionally, so the look is the same). Export always renders at 100 %.")
+        _, st.auto_render = imgui.checkbox("Re-render automatically on changes", st.auto_render)
+        bw = (imgui.get_content_region_avail().x - imgui.get_style().item_spacing.x) / 2
+        if imgui.button(f"{fa.ICON_FA_PLAY} Preview (R)", ImVec2(bw, 0)):
+            app.request_render(full=False, force=True)
+        imgui.same_line()
+        if imgui.button(f"{fa.ICON_FA_IMAGE} Full (Shift+R)", ImVec2(bw, 0)):
+            app.request_render(full=True, force=True)
+        if app.render_busy():
+            imgui.progress_bar(app.progress, ImVec2(-em(5), 0), app.progress_msg)
+            imgui.same_line()
+            if imgui.button(f"{fa.ICON_FA_STOP}##cancel"):
+                app.engine.cancel_preview()
+        imgui.separator_text(f"{fa.ICON_FA_DOWNLOAD} Export")
+        if imgui.button(f"{fa.ICON_FA_FLOPPY_DISK} Export image…  (Cmd+E)", ImVec2(-1, 0)):
+            app.export_dialog()
+        if app.export_job is not None:
+            imgui.progress_bar(app.export_progress, ImVec2(-em(5), 0), app.export_msg)
+            imgui.same_line()
+            if imgui.button(f"{fa.ICON_FA_STOP}##cancelx"):
+                app.engine.cancel_export()
+        if app.last_info:
+            imgui.text_disabled(app.last_info)
