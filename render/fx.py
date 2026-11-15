@@ -24,16 +24,19 @@ def value_noise(h: int, w: int, scale_px: float, rng: np.random.Generator, octav
     s = max(2.0, scale_px)
     for _ in range(octaves):
         gh, gw = max(2, int(h / s) + 3), max(2, int(w / s) + 3)
+        # One octave = a coarse random lattice, enlarged bicubically (smooth, C-speed) and cropped at
+        # a random offset. Cheaper than Perlin noise and good enough for paper and pigment textures.
         grid = rng.standard_normal((gh, gw)).astype(np.float32)
         up = cv2.resize(grid, (int(gw * s), int(gh * s)), interpolation=cv2.INTER_CUBIC)
         oy, ox = rng.integers(0, max(1, up.shape[0] - h)), rng.integers(0, max(1, up.shape[1] - w))
         out += amp * up[oy:oy + h, ox:ox + w]
         total += amp
-        amp *= persistence
+        amp *= persistence  # next octave: half the feature size, `persistence` times the amplitude
         s /= 2.0
         if s < 1.5:
             break
     out /= total
+    # Normalized sum is roughly in [-1, 1]; scale slightly and clip the rare outliers.
     return np.clip(out * 0.9, -1.0, 1.0)
 
 
@@ -47,6 +50,7 @@ def blur(a: np.ndarray, sigma: float) -> np.ndarray:
 def render_mask(path: skia.Path | list, W: int, H: int, paint: skia.Paint | None = None) -> np.ndarray:
     """Rasterize path(s) into a float32 coverage mask (H, W) in [0, 1]."""
     info = skia.ImageInfo.Make(W, H, skia.kAlpha_8_ColorType, skia.kPremul_AlphaType)
+    # An 8-bit alpha-only surface: anti-aliased coverage at 1/4 of the memory of RGBA.
     surf = skia.Surface.MakeRaster(info)
     c = surf.getCanvas()
     p = paint or skia.Paint(AntiAlias=True, Color=skia.ColorWHITE)
@@ -62,6 +66,7 @@ def premul_image(rgb: tuple, alpha: np.ndarray) -> skia.Image:
     a = np.clip(alpha, 0, 1)
     img = np.empty((H, W, 4), np.uint8)
     for i in range(3):
+        # skia images are premultiplied: color channels already scaled by alpha.
         img[..., i] = (a * (rgb[i] * 255.0)).astype(np.uint8)
     img[..., 3] = (a * 255.0).astype(np.uint8)
     return skia.Image.fromarray(img, colorType=skia.kRGBA_8888_ColorType, alphaType=skia.kPremul_AlphaType)
@@ -83,16 +88,20 @@ class WatercolorContext:
     def __init__(self, W: int, H: int, u: float, seed: int):
         self.W, self.H, self.u = W, H, u
         self.rng = np.random.default_rng(seed)
+        # Low-frequency displacement fields (x, y) for wobbly wash edges, a mid-frequency 'blotch'
+        # field for uneven pigment, and fine grain. Computed once per render and shared by all washes.
         self.dx = value_noise(H, W, 60 * u, self.rng, octaves=3) * 1.0
         self.dy = value_noise(H, W, 60 * u, self.rng, octaves=3) * 1.0
         self.blotch = value_noise(H, W, 30 * u, self.rng, octaves=4)
         self.fine = value_noise(H, W, 5 * u, self.rng, octaves=2)
+        # Identity sampling grid for cv2.remap; displacement is added to it per call.
         xs, ys = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
         self.gx, self.gy = xs, ys
 
     def displace(self, m: np.ndarray, amp_px: float) -> np.ndarray:
         if amp_px <= 0.1:
             return m
+        # remap reads mask(x + dx, y + dy): edges move, interiors stay solid.
         mx = self.gx + self.dx * amp_px
         my = self.gy + self.dy * amp_px
         return cv2.remap(m, mx, my, interpolation=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
@@ -109,16 +118,23 @@ def watercolor_wash(wc: WatercolorContext, mask: np.ndarray, color, strength: fl
         return None
     rng = np.random.default_rng(layer_seed)
     # shift the shared noise per layer so neighbouring washes do not share the same blotches
+    # Shift the shared blotch field per layer, so adjacent washes do not have identical blotches.
     sh = int(rng.integers(0, 997))
     blotch = np.roll(wc.blotch, (sh, sh * 3 % 991), axis=(0, 1))
+    # 1) wobble the outline, 2) let it bleed (blur)
     m = wc.displace(mask, bleed * u * 1.2)
     mb = blur(m, max(0.6, bleed * u * 0.6))
     # noisy threshold -> irregular, organic boundary
+    # 3) Re-threshold the blurred mask with noise added: where blotch > 0 the wash spreads further,
+    # where it is < 0 it recedes. The ×4 contrast keeps a soft but defined edge.
     m2 = np.clip((mb - 0.5 + blotch * 0.18) * 4.0 + 0.5, 0, 1)
     m2 = blur(m2, 0.7 * max(1.0, u))
     # pigment accumulates at the edge of the wet area
+    # 4) Edge darkening: pigment collects at the drying edge of a wet wash. m2 minus its blur is
+    # positive in a thin band just inside the edge.
     inner = blur(m2, max(1.0, 6 * u))
     rim = np.clip(m2 - inner, 0, 1) * 2.2
+    # 5) Pigment density: uneven inside (blotch + fine grain), denser at the rim.
     density = m2 * (0.62 + 0.28 * blotch + 0.10 * wc.fine) + rim * edge * 0.9
     density = np.clip(density * a * strength, 0, 1)
     return premul_image((r, g, b), density)
@@ -132,7 +148,11 @@ def waterlines(water_mask: np.ndarray, n: int, spacing_px: float, width_px: floa
     m = (water_mask > 0.5).astype(np.uint8)
     if m.all():
         return None
+    # Distance (px) of every water pixel to the nearest shore pixel; islands and bridge piers
+    # produce rings around them automatically.
     d = cv2.distanceTransform(m, cv2.DIST_L2, 5).astype(np.float32)
+    # Line index k; draw an anti-aliased line wherever the distance is close to a multiple of the
+    # spacing, for lines 1..n, fading towards open water.
     k = d / spacing_px
     nearest = np.round(k)
     dist_line = np.abs(k - nearest) * spacing_px
@@ -145,6 +165,8 @@ def waterlines(water_mask: np.ndarray, n: int, spacing_px: float, width_px: floa
 
 
 # ============================================================================================ patterns
+# Patterns are small tile images used as repeating shaders: filling a feature with a shader is
+# one draw call, instead of drawing and clipping thousands of hatch lines.
 def pattern_shader(kind: str, spacing: float, color, width: float, seed: int = 0,
                    angle: float = 45.0) -> list[skia.Shader]:
     """Tileable pattern shaders. Returns a list (crosshatch = two shaders)."""
@@ -176,6 +198,8 @@ def _line_tile(spacing, width, col, angle) -> skia.Shader:
     c.drawLine(-2, s / 2, 10, s / 2, p)
     img = surf.makeImageSnapshot()
     m = skia.Matrix()
+    # The tile is drawn at 4× size and scaled down by the shader's local matrix (anti-aliased
+    # result); rotating that matrix gives any hatch angle while the tile itself stays seamless.
     m.setScale(0.25, 0.25)
     m.postRotate(angle)
     return img.makeShader(skia.TileMode.kRepeat, skia.TileMode.kRepeat,
@@ -189,6 +213,7 @@ def _wave_tile(spacing, width, col) -> skia.Shader:
     c = surf.getCanvas()
     p = skia.Paint(AntiAlias=True, Color=col, StrokeWidth=max(0.5, width * k), Style=skia.Paint.kStroke_Style)
     path = skia.Path()
+    # One sine period per tile width, so tiles join seamlessly.
     amp = h * 0.18
     for i in range(w + 1):
         y = h / 2 + amp * math.sin(i / w * 2 * math.pi)
@@ -222,6 +247,7 @@ def _stipple_tile(spacing, width, col, seed) -> skia.Shader:
     c = surf.getCanvas()
     p = skia.Paint(AntiAlias=True, Color=col)
     rng = np.random.default_rng(seed + 11)
+    # Random dots in a large tile: the repeat is hard to spot at this size.
     n = int((s / (spacing * k)) ** 2 * 1.3)
     xy = rng.random((n, 2)) * s
     rr = (0.35 + rng.random(n) * 0.6) * max(0.4, width) * k
@@ -242,6 +268,7 @@ def finish(img: np.ndarray, style: dict, u: float, seed: int, bg_rgb) -> np.ndar
     vign = float(style.get("fx.vignette", 0))
     sepia = float(style.get("fx.sepia", 0))
     sat = float(style.get("fx.saturation", 1.0))
+    # Clean technical styles skip the float conversion entirely.
     if max(paper, grain, stains, vign, sepia) <= 0.001 and abs(sat - 1) < 0.01:
         return img
     H, W = img.shape[:2]
@@ -249,15 +276,19 @@ def finish(img: np.ndarray, style: dict, u: float, seed: int, bg_rgb) -> np.ndar
     f = img[..., :3].astype(np.float32) / 255.0
 
     if abs(sat - 1.0) > 0.01:
+        # Rec. 601 luma; mixing towards it desaturates, extrapolating away saturates.
         lum = (f @ np.array([0.299, 0.587, 0.114], np.float32))[..., None]
         f = np.clip(lum + (f - lum) * sat, 0, 1)
     if sepia > 0:
+        # The classic sepia color matrix.
         m = np.array([[0.393, 0.769, 0.189], [0.349, 0.686, 0.168], [0.272, 0.534, 0.131]], np.float32)
         sep = np.clip(f @ m.T, 0, 1)
         f = f * (1 - sepia) + sep * sepia
 
     if paper > 0:
         # fine fibrous tooth + mid-scale mottling, applied as a multiply
+        # Three scales of paper structure: the 'tooth' (pixel-scale grain), fibers (a few px) and
+        # cloudy mottling (~80u). Applied as a multiply so dark ink stays dark.
         tooth = blur(rng.standard_normal((H, W)).astype(np.float32), max(0.5, 0.6 * u))
         tooth /= max(1e-6, float(np.std(tooth)))
         fibers = value_noise(H, W, 3 * u, rng, octaves=2)
@@ -268,12 +299,14 @@ def finish(img: np.ndarray, style: dict, u: float, seed: int, bg_rgb) -> np.ndar
 
     if stains > 0:
         n = value_noise(H, W, 140 * u, rng, octaves=4)
+        # Stains: the top of a very low-frequency noise field, with a darker rim like dried liquid.
         spots = np.clip((n - 0.35) * 3.0, 0, 1)
         rim = np.clip(spots - blur(spots, 8 * u), 0, 1) * 2.5
         stain_col = np.array([0.55, 0.40, 0.22], np.float32)
         amt = (spots * 0.10 + rim * 0.18) * stains
         f = f * (1 - amt[..., None] * (1 - stain_col))
         # foxing: small brownish dots
+        # Foxing: small brown age spots, random positions, softened by a blur.
         cnt = int(W * H / (220 * u) ** 2 * stains * 6)
         if cnt > 0:
             fox = np.zeros((H, W), np.float32)
@@ -288,6 +321,7 @@ def finish(img: np.ndarray, style: dict, u: float, seed: int, bg_rgb) -> np.ndar
         nx = (xx - W / 2) / (W / 2)
         ny = (yy - H / 2) / (H / 2)
         r = np.sqrt(nx * nx + ny * ny) / math.sqrt(2)
+        # Darkening starts at 45 % of the half-diagonal and grows smoothly towards the corners.
         v = np.clip((r - 0.45) / 0.55, 0, 1) ** 1.6 * vign
         if stains > 0:
             v = v * (0.75 + 0.5 * (value_noise(H, W, 60 * u, rng, octaves=3) * 0.5 + 0.5))
@@ -296,6 +330,7 @@ def finish(img: np.ndarray, style: dict, u: float, seed: int, bg_rgb) -> np.ndar
         f = f * (1 - v) + f * vc * v
 
     if grain > 0:
+        # Film grain: slightly blurred so it reads as grain, not pixel noise.
         g = rng.standard_normal((H, W)).astype(np.float32)
         g = blur(g, max(0.4, 0.5 * u))
         g /= max(1e-6, float(np.std(g)))

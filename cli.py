@@ -22,6 +22,7 @@ from render.renderer import Renderer
 
 
 def _fetch(bbox, groups, settings: AppSettings) -> dict[str, str]:
+    """Cached files for `groups`, loading missing ones like the GUI does (local PBF first)."""
     files = {}
     missing = []
     for g in groups:
@@ -33,6 +34,7 @@ def _fetch(bbox, groups, settings: AppSettings) -> dict[str, str]:
             src = next((f for f in settings.pbf_files if Path(f).is_file() and pbf.covers(f, bbox)), None)
         if src:
             print(f"Extracting {len(missing)} group(s) from {src} …", flush=True)
+            # Extract a generous area (clipped to the file's coverage) so nearby renders hit the cache.
             big = expand_bbox(bbox, frac=0.6, snap=0.01)
             cov = pbf.coverage(src)
             if cov:
@@ -47,6 +49,7 @@ def _fetch(bbox, groups, settings: AppSettings) -> dict[str, str]:
 
 
 def main(argv: list[str] | None = None):
+    """Parse arguments, load the data and render in this process (no engine, no GUI)."""
     ap = argparse.ArgumentParser(prog="main.py render", description="Render a map without the GUI")
     ap.add_argument("--project", help="project folder or project.json")
     ap.add_argument("--lat", type=float)
@@ -83,6 +86,7 @@ def main(argv: list[str] | None = None):
     W, H = proj.output.width, proj.output.height
     bbox = expand_bbox(proj.region.bbox(map_aspect(W, H, proj.style)))
     files = _fetch(bbox, groups_for_layers(proj.layers), settings)
+    # The CLI renders in-process: no GUI needs to stay responsive, so no engine process is needed.
     feats = parse.merge_layers([parse.parse_file(Path(p), g) for g, p in files.items()])
     t = time.time()
 

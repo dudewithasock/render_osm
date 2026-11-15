@@ -15,6 +15,7 @@ ACCENT = ImVec4(0.98, 0.6, 0.25, 1.0)
 
 
 def help_marker(text: str):
+    """Dear ImGui's '(?)' idiom: a dimmed marker with a wrapped tooltip."""
     imgui.same_line()
     imgui.text_disabled("(?)")
     if imgui.begin_item_tooltip():
@@ -32,16 +33,19 @@ def right_align(width: float):
 
 
 def em(n: float) -> float:
+    """Size in multiples of the font size: scales with DPI and font settings, unlike raw pixels."""
     return hello_imgui.em_size(n)
 
 
 def fmt_bytes(n: int) -> str:
+    """Download sizes for the status display."""
     if n < 1024 * 1024:
         return f"{n / 1024:.0f} kB"
     return f"{n / 1024 / 1024:.1f} MB"
 
 
 def short_path(path: str, max_len: int = 42) -> str:
+    """Path for display: home as ~, long paths shortened to their last two parts."""
     home = str(Path.home())
     p = "~" + path[len(home):] if path.startswith(home) else path
     if len(p) > max_len:
@@ -51,6 +55,7 @@ def short_path(path: str, max_len: int = 42) -> str:
 
 
 def reveal(path: str):
+    """Open a folder in Finder / Explorer / the desktop's file manager."""
     try:
         if sys.platform == "darwin":
             subprocess.Popen(["open", path])

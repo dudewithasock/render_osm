@@ -23,11 +23,14 @@ try:
 except ImportError:  # pragma: no cover - optional dependency
     osmium = None
 
+# Every key used by a group selector. pyosmium's KeyFilter uses them to drop irrelevant objects
+# in C++ before they reach Python, which is what makes scanning a large file feasible.
 TAG_KEYS = ["natural", "waterway", "landuse", "leisure", "amenity", "man_made", "building", "highway",
             "railway", "place", "shop", "tourism", "historic", "traffic_sign", "water"]
 
 
 def available() -> bool:
+    """True if pyosmium is installed (the PBF data source is optional)."""
     return osmium is not None
 
 
@@ -36,6 +39,7 @@ def coverage(path: str | Path) -> tuple[float, float, float, float] | None:
     if osmium is None:
         return None
     try:
+        # Reading only the header is instant; Geofabrik extracts declare their bbox there.
         r = osmium.io.Reader(str(path), osmium.osm.osm_entity_bits.NOTHING)
         b = r.header().box()
         r.close()
@@ -47,6 +51,7 @@ def coverage(path: str | Path) -> tuple[float, float, float, float] | None:
 
 
 def covers(path: str | Path, bbox) -> bool:
+    """True if the file's header bbox contains `bbox` completely."""
     c = coverage(path)
     return c is not None and c[0] <= bbox[0] and c[1] <= bbox[1] and c[2] >= bbox[2] and c[3] >= bbox[3]
 
@@ -60,6 +65,7 @@ def extract(path: str | Path, bbox, groups: list[str] | None = None,
     groups = list(groups or ALL_GROUPS)
     s, w, n, e = bbox
     margin = 0.03  # degrees: tolerance for the sampled way test
+    # Ways are tested against this slightly larger box because only some of their nodes are sampled.
     S, W, N, E = s - margin, w - margin, n + margin, e + margin
     say = progress or (lambda _m: None)
     t0 = time.time()
@@ -70,6 +76,8 @@ def extract(path: str | Path, bbox, groups: list[str] | None = None,
     def tags_of(o) -> dict:
         return {t.k: t.v for t in o.tags}
 
+    # Relations are stored after ways in a PBF, but pass 2 must already know which (often untagged)
+    # ways are members, so relations are read first in a cheap relations-only pass.
     # ---- pass 1: multipolygon relations we care about -> their member way ids
     say("Scanning relations…")
     rels = []
@@ -93,12 +101,17 @@ def extract(path: str | Path, bbox, groups: list[str] | None = None,
     say("Scanning nodes and ways…")
     elements: list[dict] = []
     member_geom: dict[int, list] = {}
+    # The key filter applies to nodes only: untagged nodes (the vast majority) never reach Python,
+    # while ways stay unfiltered because multipolygon members may have no tags.
+    # with_locations() keeps a node-location index (in C++), so every way node comes with coordinates.
     node_filter = osmium.filter.KeyFilter(*TAG_KEYS).enable_for(osmium.osm.NODE)
     fp = osmium.FileProcessor(str(path), osmium.osm.NODE | osmium.osm.WAY).with_locations().with_filter(node_filter)
     count = 0
     last_report = time.time()
     for o in fp:
         count += 1
+        # Check for cancellation and report progress only occasionally: per-object overhead matters at
+        # millions of objects.
         if count % 200_000 == 0:
             if cancelled and cancelled():
                 raise InterruptedError()
@@ -123,6 +136,8 @@ def extract(path: str | Path, bbox, groups: list[str] | None = None,
         if nn < 2:
             continue
         if not is_member:
+            # Building the full coordinate list is the expensive part, so it only happens for ways that pass.
+            # A long way crossing the box between two samples could be missed; the margin makes that rare.
             # cheap sampled bbox test: ends + every k-th node
             step = max(1, nn // 8)
             hit = False
@@ -142,6 +157,8 @@ def extract(path: str | Path, bbox, groups: list[str] | None = None,
         except osmium.InvalidLocationError:
             continue
         if is_member:
+            # Members are kept wherever they are: whether a relation touches the bbox is only known after
+            # all its members have been seen.
             member_geom[o.id] = geom
             if len(o.tags) == 0:
                 continue
@@ -154,6 +171,7 @@ def extract(path: str | Path, bbox, groups: list[str] | None = None,
         el["geometry"] = geom
         elements.append(el)
 
+    # Relations are emitted in Overpass 'out geom' form, so osm/parse.py handles both sources alike.
     # ---- assemble relations whose members touch the bbox
     say("Assembling multipolygons…")
     for rid, tags, mem in rels:
@@ -174,6 +192,7 @@ def extract(path: str | Path, bbox, groups: list[str] | None = None,
     out: dict[str, Path] = {}
     for g in groups:
         sub = [el for el in elements if matches_group(g, el)]
+        # Same file names as Overpass downloads, so overpass.find_cached() serves both sources.
         p = cache_path(g, bbox)
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp = p.with_suffix(".tmp")

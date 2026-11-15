@@ -15,6 +15,8 @@ from pathlib import Path
 
 @dataclass
 class Param:
+    """One style parameter. The GUI editor is generated from these: `kind` picks the widget, `lo`/`hi`
+    are the slider range, `log` makes the slider logarithmic, `fmt` is the printf format."""
     key: str
     kind: str          # color | float | int | bool | choice | font | text
     label: str
@@ -29,6 +31,8 @@ class Param:
 
 
 SCHEMA: list[Param] = []
+# Declarative schema: each P(...) call appends a parameter to the current group (set with _g).
+# The order of the calls is the order in the style editor.
 _GROUP = "General"
 
 
@@ -200,6 +204,7 @@ P("scalebar.show", "bool", "Scale bar", False)
 P("scalebar.color", "color", "Scale bar color", "#333333")
 P("attribution", "bool", "OSM attribution", True, help="Required when you publish maps made from OSM data")
 
+# The defaults are the Cartographic look; presets only list what differs.
 DEFAULTS = {p.key: p.default for p in SCHEMA}
 PARAM_BY_KEY = {p.key: p for p in SCHEMA}
 GROUPS: list[str] = []
@@ -210,6 +215,9 @@ for _p in SCHEMA:
 
 # =============================================================================================== presets
 def _preset(name, description, **overrides) -> dict:
+    """Build a preset from keyword overrides; '__' stands for '.' (water__fill -> water.fill).
+
+    Unknown keys fail at import time, so typos in presets cannot slip through."""
     s = {k.replace("__", "."): v for k, v in overrides.items()}
     unknown = [k for k in s if k not in DEFAULTS]
     assert not unknown, unknown
@@ -222,6 +230,8 @@ PRESETS: list[dict] = [
         frame__style="line", scalebar__show=True, compass__style="arrow",
     ),
     _preset(
+        # Fully transparent fills (alpha 00) switch area classes off without disabling their data;
+        # thin white outlines plus hatch/dot patterns carry the drafting look.
         "Blueprint", "Technical drawing on cyanotype paper with a coordinate frame and title block",
         background="#1c4f86", land="#1f5590", line_scale=0.8,
         water__fill="#17426f", water__stroke="#d8e8ffb0", water__stroke_width=0.8, water__pattern="hatch",
@@ -249,6 +259,7 @@ PRESETS: list[dict] = [
         compass__style="arrow", compass__color="#ffffff", scalebar__show=True, scalebar__color="#ffffff",
     ),
     _preset(
+        # Only streets and water: transparent land use and parks make the street network the motif.
         "Noir Poster", "Minimal black poster with white streets and a letter-spaced title",
         background="#0e0e10", land="#0e0e10", line_scale=1.0,
         water__fill="#1b2430", waterways__color="#1b2430", waterways__width=2.5,
@@ -286,6 +297,9 @@ PRESETS: list[dict] = [
         title__band_color="#f4efe4", title__letter_spacing=0.5, title__uppercase=True,
     ),
     _preset(
+        # Fill colors are pigments that are multiplied onto the paper (see fx.watercolor_wash), so the
+        # result looks lighter and more granular than the hex values suggest. Roads in near-paper white
+        # imitate masking fluid.
         "Watercolor", "Soft watercolor washes on cold-press paper with a light ink linework",
         background="#f7f2e6", land="#f3ead6", line_scale=0.9,
         water__fill="#6fa8c9", waterways__color="#7fb3cf", waterways__width=2.6,
@@ -309,6 +323,8 @@ PRESETS: list[dict] = [
         title__letter_spacing=0.05, title__uppercase=False, title__band_color="#f7f2e6",
     ),
     _preset(
+        # Engraving recipe: muted fills, ink outlines, hatched buildings, tree symbols, waterlines,
+        # then aging in the finishing pass (paper, stains, vignette, sepia).
         "Vintage", "Antique engraved map: sepia paper, waterlines, hatched blocks, cartouche and compass rose",
         background="#efe2c4", land="#efe0bd", line_scale=0.9,
         water__fill="#cfd6c0", water__stroke="#5b4a3a", water__stroke_width=0.9,
@@ -339,6 +355,7 @@ PRESETS: list[dict] = [
         scalebar__color="#3a2a1c",
     ),
     _preset(
+        # Low-alpha strokes drawn three times with different jitter build up like pencil lines.
         "Pencil Sketch", "Graphite drawing with jittery multi-pass strokes and cross-hatching",
         background="#fbfaf6", land="#fbfaf6", line_scale=0.9,
         water__fill="#e6eaec", water__stroke="#55555580", water__stroke_width=0.6, water__pattern="hatch",
@@ -365,6 +382,7 @@ PRESETS: list[dict] = [
         title__letter_spacing=0.08, title__uppercase=False, title__band_color="#fbfaf6",
     ),
     _preset(
+        # The glow blends additively (kPlus), which needs a dark background to read as light.
         "Neon Night", "Synthwave city: glowing magenta and cyan streets on a deep night background",
         background="#07050f", land="#0b0918", line_scale=0.9,
         water__fill="#120f33", water__stroke="#3cf2ff60", water__stroke_width=0.6, waterways__color="#1b1a4a",
@@ -415,6 +433,7 @@ PRESET_BY_NAME = {p["name"]: p for p in PRESETS}
 
 def resolve(params: dict | None) -> dict:
     """Full parameter dict: schema defaults overlaid with `params`."""
+    # Unknown keys (e.g. written by a newer version) are ignored, missing keys get defaults.
     s = dict(DEFAULTS)
     if params:
         for k, v in params.items():
@@ -424,12 +443,14 @@ def resolve(params: dict | None) -> dict:
 
 
 def preset_params(name: str) -> dict:
+    """Full parameter dict of a built-in preset (falls back to the first preset)."""
     p = PRESET_BY_NAME.get(name) or PRESETS[0]
     return resolve(p["params"])
 
 
 # =============================================================================================== user styles
 def load_user_styles(folder: Path) -> list[dict]:
+    """User styles saved with 'Save style as…'; unreadable files are skipped."""
     out = []
     try:
         files = sorted(folder.glob("*.json"))
@@ -447,6 +468,7 @@ def load_user_styles(folder: Path) -> list[dict]:
 
 
 def save_user_style(folder: Path, name: str, params: dict, description: str = "") -> Path:
+    """Save only the differences from the defaults (forward compatible, like projects)."""
     folder.mkdir(parents=True, exist_ok=True)
     safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in name).strip() or "style"
     path = folder / f"{safe}.json"
@@ -474,6 +496,7 @@ def parse_color(c) -> tuple[float, float, float, float]:
 
 
 def to_hex(rgba) -> str:
+    """Inverse of parse_color(); the alpha byte is omitted when opaque."""
     r, g, b, a = (max(0, min(255, int(round(x * 255)))) for x in rgba)
     return f"#{r:02x}{g:02x}{b:02x}" + ("" if a == 255 else f"{a:02x}")
 

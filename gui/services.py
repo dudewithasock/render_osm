@@ -27,6 +27,7 @@ from osm.layers import ALL_GROUPS, GROUP_LABELS
 
 # ============================================================================================ data
 def _pbf_worker(path, bbox, groups, q):  # pragma: no cover - runs in a subprocess
+    """Runs in a spawned process: the extraction is Python-heavy and would stall the GUI otherwise."""
     try:
         out = pbf.extract(path, bbox, groups, progress=lambda m: q.put(("msg", m)))
         q.put(("done", {g: str(p) for g, p in out.items()}))
@@ -36,6 +37,7 @@ def _pbf_worker(path, bbox, groups, q):  # pragma: no cover - runs in a subproce
 
 @dataclass
 class DataStatus:
+    """What the GUI shows about the data loader (written by the worker thread, read each frame)."""
     busy: bool = False
     message: str = "Ready"
     error: str = ""
@@ -53,6 +55,8 @@ class DataManager:
         self.log = log
         self.status = DataStatus()
         self.version = 0  # bumps whenever new data lands in the cache
+        # files_for() is called every frame by the panels; listing the cache folder each time is wasteful,
+        # so results are memoized for a few seconds (and invalidated by `version`).
         self._memo: dict = {}
         self._want: tuple | None = None
         self._cv = threading.Condition()
@@ -88,6 +92,7 @@ class DataManager:
         return [p for p in self.settings.pbf_files if os.path.isfile(p)]
 
     def pbf_for(self, bbox) -> str | None:
+        """First local PBF that covers bbox (unless the data source is 'Overpass only')."""
         if self.settings.data_source == "overpass" or not pbf.available():
             return None
         for p in self.pbf_files():
@@ -96,6 +101,7 @@ class DataManager:
         return None
 
     def request(self, bbox, groups: list[str]):
+        """Ask the worker to load missing groups for bbox; a newer request replaces a pending one."""
         with self._cv:
             if self._want == (bbox, tuple(groups)):
                 return
@@ -111,6 +117,7 @@ class DataManager:
 
     # ------------------------------------------------------------------ worker thread
     def _loop(self):
+        """Worker thread: waits for a request, loads what is missing, bumps `version` when done."""
         while True:
             with self._cv:
                 while self._want is None:
@@ -157,6 +164,8 @@ class DataManager:
 
         def say(m):
             st.message = m
+        # Small areas: one combined query (one wait in the server queue). Large areas: one query per group,
+        # so each stays within the server's per-query limits and progress is visible group by group.
         big = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) > 0.004  # ~ > 30 km^2: one query per group
         if big:
             for g in missing:
@@ -171,6 +180,8 @@ class DataManager:
         st = self.status
         st.source = f"Local file {Path(path).name}"
         cov = pbf.coverage(path)
+        # The scan costs the same for any bbox, so extract a generous area (clipped to the file's
+        # coverage): moving or resizing the region nearby then hits the cache.
         big = expand_bbox(bbox, frac=0.6, snap=0.01)
         if cov:
             big = (max(big[0], cov[0]), max(big[1], cov[1]), min(big[2], cov[2]), min(big[3], cov[3]))
@@ -214,6 +225,7 @@ class Place:
 
 
 class GeoSearch:
+    """Place search with Nominatim (forward geocoding), one request at a time in a thread."""
     URL = "https://nominatim.openstreetmap.org/search"
 
     def __init__(self):
@@ -258,6 +270,7 @@ class TileManager:
 
     def __init__(self, settings: AppSettings):
         self.settings = settings
+        # The OSM tile policy allows at most 2 parallel downloads per client.
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="tiles")
         self.ready: queue.Queue = queue.Queue()
         self.pending: set = set()
@@ -276,6 +289,7 @@ class TileManager:
         with self._lock:
             if key in self.pending:
                 return
+            # Do not hammer the server for tiles that just failed.
             if key in self.failed and time.time() - self.failed[key] < 30:
                 return
             self.pending.add(key)
@@ -284,10 +298,12 @@ class TileManager:
     def _load(self, key):
         server, z, x, y = key
         try:
+            # The view may have moved on while this tile waited in the queue: skip invisible tiles.
             if key not in self.wanted:
                 return
             path = TILE_CACHE_DIR / server.replace(" ", "_") / str(z) / str(x) / f"{y}.png"
             data = None
+            # Disk cache, reused for 30 days (the tile policy asks clients to cache).
             if path.exists() and time.time() - path.stat().st_mtime < 30 * 86400:
                 data = path.read_bytes()
             if data is None:
@@ -315,6 +331,7 @@ class TileManager:
 
 
 class LRU(OrderedDict):
+    """Small LRU cache; `on_evict` releases resources (GL textures) of dropped entries."""
     def __init__(self, cap: int, on_evict=None):
         super().__init__()
         self.cap = cap

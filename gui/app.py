@@ -34,13 +34,20 @@ from .window import WindowMixin
 
 
 def log(msg: str, error: bool = False):
+    """Append to Hello ImGui's log window (the 'Log' tab)."""
     hello_imgui.log(hello_imgui.LogLevel.error if error else hello_imgui.LogLevel.info, msg)
 
 
 class App(WindowMixin):
+    """Application state and logic. The window around it (menus, layout, runner) is WindowMixin.
+
+    There is no observer/event system: panels mutate `self.project` directly, and every frame
+    _auto_render() compares a signature of the whole project with the last rendered one."""
     def __init__(self, screenshot: str | None = None, frames: int = 0):
         ensure_dirs()
         self.settings = AppSettings.load()
+        # Started before the window opens: spawning the engine process and importing skia there takes
+        # a moment, which then overlaps with GUI start-up.
         self.settings.discover_pbf()
         self.project = self._load_session()
         self.engine = EngineClient()
@@ -64,6 +71,8 @@ class App(WindowMixin):
         self.export_progress, self.export_msg = 0.0, ""
         self.image: np.ndarray | None = None
         self.image_scale = 1.0
+        # Signatures (hashes of the full project state) of the image on screen and of the last request:
+        # comparing them decides when to re-render (see _auto_render).
         self.rendered_sig = ""
         self.requested_sig = ""
         self._last_sig = ""
@@ -86,6 +95,7 @@ class App(WindowMixin):
             p = Project.from_dict(d)
             p.path = d.get("path", "")
             return p
+        # First start (or unreadable session): open Köln in the Vintage style.
         except (OSError, ValueError, KeyError):
             p = Project()
             p.region = Region(50.9413, 6.9583, 3.0, "Köln")
@@ -105,10 +115,12 @@ class App(WindowMixin):
 
     # ======================================================================================== helpers
     def map_aspect(self) -> float:
+        """Height/width of the map area for the current output size and style (margins, title band)."""
         o = self.project.output
         return page_layout(o.width, o.height, self.project.style).aspect
 
     def fetch_bbox(self):
+        """The bbox to load: visible region plus margin, snapped (see geo.expand_bbox)."""
         return expand_bbox(self.project.region.bbox(self.map_aspect()))
 
     def pbf_coverage(self, path: str):
@@ -117,6 +129,7 @@ class App(WindowMixin):
         return self._pbf_cov[path]
 
     def font_families(self) -> list[str]:
+        """Installed font families for the font pickers (skia's font manager, cached)."""
         if self._fonts is None:
             try:
                 import skia
@@ -128,11 +141,13 @@ class App(WindowMixin):
         return self._fonts
 
     def open_dialog(self, dialog, callback):
+        """Register a portable-file-dialogs dialog; `callback(result)` runs when the user closes it."""
         self._dialogs.append((dialog, callback))
 
     def _poll_dialogs(self):
         for d in list(self._dialogs):
             dlg, cb = d
+            # Native dialogs run asynchronously; poll with a zero timeout so the frame never blocks.
             if dlg.ready(0):
                 self._dialogs.remove(d)
                 try:
@@ -147,6 +162,8 @@ class App(WindowMixin):
         return texture.Texture(cv2.cvtColor(img, cv2.COLOR_BGR2RGBA), mipmaps=True)
 
     # ======================================================================================== change hooks
+    # The hooks below are mostly empty: the signature check notices every change anyway. They exist
+    # for actions that must happen immediately (re-framing the picker, dropping cached coverage).
     def on_region_changed(self, reframe: bool = False):
         if reframe:
             self.picker.frame_region()
@@ -182,6 +199,7 @@ class App(WindowMixin):
 
     # ======================================================================================== styles
     def style_base(self) -> dict:
+        """Parameters of the preset or user style the current style was derived from (for Reset)."""
         name = self.project.style_name
         for us in self.user_styles:
             if us["name"] == name:
@@ -229,6 +247,7 @@ class App(WindowMixin):
 
     # ======================================================================================== rendering
     def signature(self, scale: float) -> str:
+        """Hash of everything that affects the image, including the data version: equal = up to date."""
         p = self.project
         d = [p.region.to_dict(), p.layers, p.style, p.output.to_dict(), scale, self.data.version]
         return hashlib.sha1(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()
@@ -237,6 +256,10 @@ class App(WindowMixin):
         return self.job is not None
 
     def request_render(self, full: bool = False, force: bool = False):
+        """Send a render to the engine with the data that is cached now; request missing data.
+
+        Rendering partial data immediately gives quick feedback; when the download finishes, the data
+        version changes the signature and a complete render follows automatically."""
         p = self.project
         scale = 1.0 if full else self.settings.preview_scale
         sig = self.signature(scale)
@@ -283,6 +306,7 @@ class App(WindowMixin):
         log(f"Exporting {p.output.width}×{p.output.height} px to {path}")
 
     def _process_engine(self):
+        """Handle engine events (progress, stats, results, errors); results of stale jobs are ignored."""
         for m in self.engine.poll():
             t = m["type"]
             job = m.get("job")
@@ -331,6 +355,10 @@ class App(WindowMixin):
         self._render_style = style
 
     def _auto_render(self):
+        """Debounced auto-render: render once the project has been unchanged for 0.3 s.
+
+        While a slider is being dragged the signature changes every frame, so nothing is sent until
+        the user pauses; the engine additionally drops superseded requests."""
         if not self.settings.auto_render:
             return
         sig = self.signature(self.settings.preview_scale)
@@ -346,6 +374,7 @@ class App(WindowMixin):
             self.request_render()
 
     def hover_lonlat(self):
+        """lat/lon under the mouse in the map view, using the frame of the image on screen."""
         if self.view.hover_doc is None or self._render_doc[0] <= 0:
             return None
         W, H = self._render_doc
@@ -387,6 +416,7 @@ class App(WindowMixin):
                 self._show_image(img, scale, (p.output.width, p.output.height), p.region, p.style)
                 self.view.fit()
                 # the saved render matches the saved settings: no need to re-render right away
+                # Marking the signature as rendered avoids an immediate (and possibly offline) re-render.
                 sig = self.signature(self.settings.preview_scale)
                 self.rendered_sig = self.requested_sig = self._last_sig = sig
         self.picker.frame_region()
@@ -416,6 +446,7 @@ class App(WindowMixin):
 
     # ======================================================================================== gui callbacks
     def pre_frame(self):
+        """Per-frame housekeeping, called first in every frame (before any window is drawn)."""
         texture.collect_garbage()
         self._process_engine()
         self._poll_dialogs()
@@ -427,6 +458,7 @@ class App(WindowMixin):
 
     def _shortcuts(self):
         io = imgui.get_io()
+        # Single-key shortcuts (R) must not fire while typing in a text field.
         if io.want_text_input:
             return
         cmd = io.key_ctrl or io.key_super

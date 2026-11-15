@@ -12,14 +12,20 @@ APP_TITLE = "Render OSM"
 VERSION = "0.1.0"
 
 
+# OSM services (Overpass, Nominatim, tile servers) ask clients to identify themselves.
+# The string names the app only; it contains no personal data.
 USER_AGENT = f"{APP_NAME}/{VERSION} (artistic OpenStreetMap renderer; python-requests)"
 
+# Tried in this order. The first entry is the default; the settings let the user prefer another.
+# The mirrors are only used as fallback when the main instance is overloaded.
 OVERPASS_ENDPOINTS = [
     "https://overpass-api.de/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
     "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
 ]
 
+# Background tiles for the region picker only (the rendered map never uses tiles).
+# Both providers require visible attribution, which the picker draws.
 TILE_SERVERS = {
     "OpenStreetMap": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
     "CARTO Light": "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png",
@@ -29,6 +35,8 @@ TILE_SERVERS = {
 
 def _base_dirs() -> tuple[Path, Path, Path]:
     """(config_dir, cache_dir, default_projects_dir). RENDER_OSM_HOME overrides all."""
+    # Follow each platform's conventions: caches can be purged by OS tools, settings survive
+    # updates, and projects end up where users look for documents.
     home = os.environ.get("RENDER_OSM_HOME")
     if home:
         b = Path(home).expanduser()
@@ -47,6 +55,7 @@ def _base_dirs() -> tuple[Path, Path, Path]:
     return xdg_cfg / APP_NAME, xdg_cache / APP_NAME, user / f"{APP_NAME} Projects"
 
 
+# Resolved once at import time. Tests set RENDER_OSM_HOME before importing to isolate all files.
 CONFIG_DIR, CACHE_DIR, DEFAULT_PROJECTS_DIR = _base_dirs()
 OVERPASS_CACHE_DIR = CACHE_DIR / "overpass"
 TILE_CACHE_DIR = CACHE_DIR / "tiles"
@@ -55,6 +64,7 @@ SETTINGS_FILE = CONFIG_DIR / "settings.json"
 SESSION_FILE = CONFIG_DIR / "session.json"
 PBF_DIR = CONFIG_DIR / "pbf"
 _PKG_DIR = Path(__file__).resolve().parent  # repo root
+# Folders scanned for .osm.pbf extracts at start-up (see AppSettings.discover_pbf).
 PBF_SEARCH_DIRS = [PBF_DIR, _PKG_DIR / "downloads"]
 
 
@@ -65,6 +75,10 @@ def ensure_dirs() -> None:
 
 @dataclass
 class AppSettings:
+    """User preferences, persisted as JSON.
+
+    Unknown keys in the file are ignored and missing keys keep their defaults, so the format can
+    evolve without migrations."""
     projects_dir: str = str(DEFAULT_PROJECTS_DIR)
     overpass_url: str = OVERPASS_ENDPOINTS[0]
     tile_server: str = "OpenStreetMap"
@@ -84,6 +98,7 @@ class AppSettings:
     def load(cls) -> "AppSettings":
         s = cls()
         try:
+            # A missing or corrupt file simply means defaults.
             data = json.loads(SETTINGS_FILE.read_text())
             names = {f.name for f in fields(cls)}
             for k, v in data.items():
@@ -96,6 +111,7 @@ class AppSettings:
     def save(self) -> None:
         try:
             SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+            # Best effort: a read-only config folder must not crash the app on exit.
             SETTINGS_FILE.write_text(json.dumps(asdict(self), indent=2))
         except OSError:
             pass
@@ -112,6 +128,7 @@ class AppSettings:
                 continue
 
     def add_recent(self, path: str) -> None:
+        """Most-recently-used project folders, newest first, at most 12."""
         if path in self.recent_projects:
             self.recent_projects.remove(path)
         self.recent_projects.insert(0, path)

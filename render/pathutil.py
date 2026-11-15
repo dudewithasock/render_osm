@@ -11,6 +11,7 @@ import skia
 
 from osm.parse import LayerGeo, _ranges
 
+# SkPath::Verb values as stored in the serialized format.
 _VERB_MOVE, _VERB_LINE, _VERB_CLOSE = 0, 1, 5
 
 
@@ -20,21 +21,28 @@ def path_from_parts(pts: np.ndarray, starts: np.ndarray, lens: np.ndarray, close
     path = skia.Path()
     if len(starts) == 0:
         return path
+    # Parts that cannot form a line (or a ring) would only add stray move verbs.
     keep = lens >= (3 if closed else 2)
     starts, lens = starts[keep], lens[keep]
     if len(starts) == 0:
         return path
+    # Gather the selected parts' points into one contiguous float32 block (the serialized layout).
     idx = _ranges(starts, starts + lens)
     P = np.ascontiguousarray(pts[idx], dtype=np.float32)
     n = len(P)
     nparts = len(starts)
     nv = n + (nparts if closed else 0)
+    # One verb per point: 'move' at each part start, 'line' for the rest, plus a 'close' after each
+    # ring. vstart is the verb index of each part's first point (shifted by the close verbs before it).
     verbs = np.full(nv, _VERB_LINE, np.uint8)
     vstart = np.concatenate([[0], np.cumsum(lens)[:-1]])
     if closed:
         vstart = vstart + np.arange(nparts)
         verbs[vstart + lens] = _VERB_CLOSE
     verbs[vstart] = _VERB_MOVE
+    # SkPath serialization v5: int32 header (version | fill type << 8), point/conic/verb counts,
+    # then float32 points, then uint8 verbs padded to 4 bytes. Determined from Path.serialize()
+    # output; if a future skia changes the format, readFromMemory returns 0 and we fall back below.
     hdr = np.array([5 | ((1 if evenodd else 0) << 8), n, 0, nv], np.int32).tobytes()
     vb = verbs.tobytes()
     vb += b"\0" * ((-len(vb)) % 4)
@@ -45,6 +53,7 @@ def path_from_parts(pts: np.ndarray, starts: np.ndarray, lens: np.ndarray, close
 
 class Projected:
     """A LayerGeo projected to pixels, with per-part bounds for culling and simplification."""
+    # Built once per layer and render; all later selections (by class, level, ...) only index into it.
 
     def __init__(self, geo: LayerGeo, project, W: float, H: float, tol: float = 0.35):
         self.geo = geo
@@ -53,6 +62,9 @@ class Projected:
         off = geo.part_off
         self.n_parts = len(off) - 1
         if self.n_parts > 0 and len(P) > 0:
+            # Points closer than ~1/3 px add nothing visible but cost stroking time, which matters for
+            # wide regions. Quantizing to a grid is a vectorizable stand-in for Douglas-Peucker; the first
+            # and last point of every part are always kept so parts never collapse or disconnect.
             # simplify: drop consecutive points that fall in the same `tol` px cell
             q = np.floor(P / tol).astype(np.int64)
             same = np.zeros(len(P), bool)
@@ -64,6 +76,7 @@ class Projected:
             P = P[keep]
             off = np.concatenate([[0], np.cumsum(new_lens)])
             starts = off[:-1]
+            # Per-part bounding boxes via reduceat (one C loop over all points) for cheap culling.
             self.minx = np.minimum.reduceat(P[:, 0], starts)
             self.maxx = np.maximum.reduceat(P[:, 0], starts)
             self.miny = np.minimum.reduceat(P[:, 1], starts)
@@ -76,6 +89,7 @@ class Projected:
         self.part_feat = np.repeat(np.arange(geo.n), np.diff(geo.feat_part)) if geo.n else np.zeros(0, np.int64)
 
     def visible_parts(self, parts: np.ndarray, pad: float = 0.0) -> np.ndarray:
+        """Parts whose bbox intersects the image; `pad` covers stroke widths and effects reaching inward."""
         if len(parts) == 0:
             return parts
         m = ((self.maxx[parts] >= -pad) & (self.minx[parts] <= self.W + pad) &
@@ -83,6 +97,7 @@ class Projected:
         return parts[m]
 
     def parts_for(self, feat_mask: np.ndarray | None = None, pad: float = 0.0) -> np.ndarray:
+        """Visible parts of the features selected by a boolean mask (all features if None)."""
         if feat_mask is None:
             parts = np.arange(self.n_parts)
         else:
@@ -93,6 +108,8 @@ class Projected:
         return path_from_parts(self.pts, self.off[parts], self.off[parts + 1] - self.off[parts], closed, evenodd)
 
     def paths_chunked(self, parts: np.ndarray, closed: bool, chunk: int = 256) -> list[skia.Path]:
+        """Several smaller paths: skia strokes a few hundred polylines per path about 2x faster than
+        one huge path (measured), while fills do not care."""
         return [self.path(parts[i:i + chunk], closed) for i in range(0, len(parts), chunk)]
 
     def part_coords(self, part: int) -> np.ndarray:

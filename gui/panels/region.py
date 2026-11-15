@@ -18,6 +18,7 @@ from .common import ACCENT, DIM, GREEN, RED, em, fmt_bytes, help_marker, right_a
 
 
 class RegionPanel:
+    """Place search, region presets, center/size inputs and the OSM data source section."""
     def __init__(self, app):
         self.app = app
         self.query = ""
@@ -74,6 +75,7 @@ class RegionPanel:
         imgui.set_next_item_width(-em(5))
         c, w = imgui.slider_float("Width km", r.width_km, 0.2, 60.0, "%.2f km",
                                   imgui.SliderFlags_.logarithmic)
+                                  # Logarithmic: equal control from a 200 m close-up to a 60 km overview.
         if c:
             r.width_km = max(0.1, w)
             changed = True
@@ -92,6 +94,7 @@ class RegionPanel:
         self.data_gui()
 
     def data_gui(self):
+        """Data source (auto / Overpass / local PBF), PBF files with coverage, download status."""
         app = self.app
         st = app.settings
         sources = {"auto": "Auto (local file if it covers the region)", "overpass": "Overpass API only",
@@ -110,6 +113,8 @@ class RegionPanel:
             for i, path in enumerate(list(st.pbf_files)):
                 ok = os.path.isfile(path)
                 cov = app.pbf_coverage(path) if ok else None
+                # Note: pbf.covers() re-reads the file header every frame, the largest part of this panel's
+                # frame cost; caching it is listed in doc/DESIGN.md §12.
                 covers = cov is not None and pbf.covers(path, bbox)
                 icon = fa.ICON_FA_CHECK if covers else (fa.ICON_FA_MINUS if ok else fa.ICON_FA_TRIANGLE_EXCLAMATION)
                 imgui.text_colored(GREEN if covers else DIM, icon)
@@ -143,7 +148,7 @@ class RegionPanel:
         _, st.auto_fetch = imgui.checkbox("Download missing data automatically", st.auto_fetch)
         ds = app.data.status
         groups = groups_for_layers(app.project.layers)
-        files, missing = app.data.files_for(bbox, groups)
+        files, missing = app.data.files_for(bbox, groups)  # memoized in DataManager
         if ds.busy:
             if imgui.button(f"{fa.ICON_FA_XMARK} Cancel"):
                 app.data.cancel()

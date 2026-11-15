@@ -9,6 +9,7 @@ from .common import help_marker, right_align
 
 
 class LayersPanel:
+    """Feature filter: per-category tri-state checkboxes and per-layer checkboxes with counts."""
     def __init__(self, app):
         self.app = app
 
@@ -35,6 +36,7 @@ class LayersPanel:
         for cat in CATEGORIES:
             items = [l for l in LAYERS if l.category == cat]
             n_on = sum(1 for l in items if lay.get(l.key))
+            # Tri-state category checkbox: Dear ImGui draws a dash when the mixed_value item flag is set.
             mixed = 0 < n_on < len(items)
             if mixed:
                 imgui.push_item_flag(imgui.ItemFlags_.mixed_value, True)
@@ -46,6 +48,7 @@ class LayersPanel:
                     lay[l.key] = v
                 app.on_layers_changed()
             imgui.same_line()
+            # Open on first display only; afterwards ImGui remembers the user's choice.
             imgui.set_next_item_open(True, imgui.Cond_.once)
             if imgui.tree_node(cat):
                 for l in items:

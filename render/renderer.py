@@ -26,14 +26,18 @@ from .transport import TransportMixin
 
 
 class RenderCancelled(Exception):
+    """Raised from progress() when the GUI requested a newer render."""
     pass
 
 
+# Drawing order within a stage: big, low-importance areas first so smaller, more important
+# ones (parks over grass, forest last for its pattern) end up on top.
 LANDUSE_ORDER = ["farmland", "residential", "commercial", "industrial", "parking", "cemetery"]
 GREEN_ORDER = ["grass", "sand", "wetland", "parks", "sports", "forest"]
 
 
 class Renderer(TransportMixin):
+    """Renders one image. Create one per render: it holds the canvas, projected layers and caches."""
     def __init__(self, features: dict[str, LayerGeo], region: Region, W: int, H: int, style: dict,
                  enabled: dict[str, bool], progress: Callable[[float, str], None] | None = None,
                  cancel: Callable[[], bool] | None = None, fonts=None):
@@ -47,16 +51,19 @@ class Renderer(TransportMixin):
         self.lay = page_layout(self.W, self.H, self.st)
         self.u = self.lay.u
         self.frame = MapFrame(region, self.lay.map_w, self.lay.map_h, self.lay.map_x, self.lay.map_y)
+        # Line widths shrink for wide regions and grow for close-ups, so a 10 km map is not a solid
+        # block of roads and a 1 km map does not look spidery. The exponent keeps the change gentle.
         auto = 1.0
         if self.st["auto_scale"]:
             auto = min(1.8, max(0.4, (2.5 / max(0.05, region.width_km)) ** 0.4))
         self.auto = auto
         self.lw = self.u * float(self.st["line_scale"]) * auto
         self.seed = int(self.st["seed"])
+        # RGBA byte order matches numpy/OpenGL directly (no channel swizzle when reading back).
         info = skia.ImageInfo.Make(self.W, self.H, skia.kRGBA_8888_ColorType, skia.kPremul_AlphaType)
         self.surface = skia.Surface.MakeRaster(info)
         self.c = self.surface.getCanvas()
-        self._proj: dict[str, Projected | None] = {}
+        self._proj: dict[str, Projected | None] = {}  # layers are projected lazily, once per render
         self.watercolor = float(self.st["fx.watercolor"]) > 0.01
         self._wc = None
         self.timings: dict[str, float] = {}
@@ -64,6 +71,7 @@ class Renderer(TransportMixin):
 
     # ------------------------------------------------------------------------------------- helpers
     def progress(self, frac: float, msg: str):
+        """Report progress; also the cancellation point (between stages)."""
         if self._cancel is not None and self._cancel():
             raise RenderCancelled()
         if self._progress:
@@ -73,6 +81,7 @@ class Renderer(TransportMixin):
         return bool(self.enabled.get(key, False))
 
     def P(self, key: str) -> Projected | None:
+        """Projected (pixel) version of a layer, or None if it has no features."""
         if key not in self._proj:
             g = self.features.get(key)
             if g is None or g.n == 0:
@@ -82,6 +91,8 @@ class Renderer(TransportMixin):
         return self._proj[key]
 
     def wobble(self, seed_offset: int = 0, amount: float | None = None) -> skia.PathEffect | None:
+        """Hand-drawn look: DiscretePathEffect splits a path into short segments and jitters their
+        vertices. Each caller passes its own seed offset so layers do not wobble in sync."""
         a = float(self.st["fx.wobble"]) if amount is None else amount
         if a <= 0.01:
             return None
@@ -112,6 +123,8 @@ class Renderer(TransportMixin):
         if not paths or width <= 0 or not visible(color):
             return
         c = canvas or self.c
+        # Sketch styles draw every line several times with different jitter at lower alpha: overlapping
+        # imperfect strokes read as pencil work.
         passes = max(1, int(self.st["fx.sketch_passes"]))
         for i in range(passes):
             effect = self.wobble(seed + i * 101)
@@ -125,6 +138,7 @@ class Renderer(TransportMixin):
                 c.drawPath(path, p)
 
     def area_path(self, key: str, feat_mask=None) -> skia.Path | None:
+        """One path for all visible features of an area layer (non-zero fill handles holes)."""
         pr = self.P(key)
         if pr is None:
             return None
@@ -140,6 +154,7 @@ class Renderer(TransportMixin):
         for p in paths:
             merged.addPath(p)
         try:
+            # PathOps Simplify resolves overlaps into the union outline (no internal seams when stroked).
             u = skia.Simplify(merged)
             if u is not None and not u.isEmpty():
                 return [u]
@@ -170,6 +185,7 @@ class Renderer(TransportMixin):
         _ = st
 
     def wash(self, path: skia.Path, color, seed: int, bleed_mul: float = 1.0):
+        """Rasterize the path to a mask, turn it into a watercolor layer and multiply it onto the canvas."""
         mask = fx.render_mask(path, self.W, self.H)
         img = fx.watercolor_wash(self.wc, mask, color, float(self.st["fx.watercolor"]),
                                  float(self.st["fx.watercolor_edge"]),
@@ -179,6 +195,7 @@ class Renderer(TransportMixin):
             self.c.drawImage(img, 0, 0, skia.SamplingOptions(), p)
 
     def pattern_fill(self, path: skia.Path, kind: str, color, spacing: float, seed: int):
+        """Fill a path with a tiled pattern shader (hatch, dots, ...), on top of its normal fill."""
         sp = spacing * self.u * self.auto
         width = max(0.35, 0.45 * self.lw)
         for sh in fx.pattern_shader(kind, sp, color, width, seed=self.seed + seed):
@@ -197,6 +214,7 @@ class Renderer(TransportMixin):
         c.clear(color4(st["background"]))
         c.save()
         map_rect = skia.Rect.MakeXYWH(lay.map_x, lay.map_y, lay.map_w, lay.map_h)
+        # Everything map-related is clipped to the map rect; frames and titles are drawn after restore().
         c.clipRect(map_rect, True)
         c.drawRect(map_rect, self.fill_paint(st["land"]))
 
@@ -222,6 +240,7 @@ class Renderer(TransportMixin):
         self.progress(0.70, "Points")
         self.draw_points()
         self.progress(0.76, "Labels")
+        # Labels, grid and overlays are separate modules that operate on this renderer (passed as self).
         from .labels import LabelPlacer
         LabelPlacer(self).run()
         from . import frames, overlays
@@ -230,9 +249,10 @@ class Renderer(TransportMixin):
         self.progress(0.86, "Frame & title")
         overlays.draw_overlays(self)
         self.progress(0.90, "Finishing")
+        # Vector work is done; the finishing pass works on pixels in numpy.
         img = self.surface.makeImageSnapshot().toarray(colorType=skia.kRGBA_8888_ColorType)
         img = fx.finish(img, st, self.u, self.seed, parse_color(st["background"]))
-        img[..., 3] = 255
+        img[..., 3] = 255  # the page is opaque; drop any alpha left by the finishing math
         self.timings["total"] = time.time() - t0
         self.progress(1.0, "Done")
         return img
@@ -244,6 +264,7 @@ class Renderer(TransportMixin):
             if not self.on(key):
                 continue
             path = self.area_path(key)
+            # Patterns go on forest and parks only; on every green they turn into noise.
             p_kind = pat if key in ("forest", "parks") and pat not in ("trees",) else "none"
             pcol = st["areas.pattern_color"]
             if key == "parks" and p_kind != "none":
@@ -255,6 +276,10 @@ class Renderer(TransportMixin):
                 self.tree_symbols(path, dense=(key == "forest"))
 
     def tree_symbols(self, path: skia.Path, dense: bool):
+        """Stamp little tree symbols inside a forest/park area (antique map convention).
+
+        Sample a jittered hex-like grid over the area's bounds and keep points inside the
+        rasterized area mask. One path holds all canopies, so drawing stays a few calls."""
         st = self.st
         sp = float(st["areas.pattern_spacing"]) * self.u * self.auto * (1.0 if dense else 1.7)
         if sp < 2.5:
@@ -271,6 +296,7 @@ class Renderer(TransportMixin):
         if len(gx) * len(gy) > 400_000:
             return
         X, Y = np.meshgrid(gx, gy)
+        # Offset every other row (hex-like packing) and jitter, so the grid does not look mechanical.
         X = X + (np.arange(len(gy))[:, None] % 2) * sp / 2
         X = X + rng.uniform(-0.3, 0.3, X.shape) * sp
         Y = Y + rng.uniform(-0.3, 0.3, Y.shape) * sp
@@ -292,7 +318,7 @@ class Renderer(TransportMixin):
             trunks.moveTo(x, y + rr * 0.55)
             trunks.lineTo(x, y + rr * 1.2)
         fillc = parse_color(st["areas.forest"])
-        shade = (fillc[0] * 0.82, fillc[1] * 0.85, fillc[2] * 0.78, 1.0)
+        shade = (fillc[0] * 0.82, fillc[1] * 0.85, fillc[2] * 0.78, 1.0)  # canopy: a darker shade of the forest fill
         self.c.drawPath(canopy, self.fill_paint(shade, 0.85))
         self.c.drawPath(canopy, self.stroke_paint(ink, max(0.4, 0.5 * self.lw), effect=self.wobble(77, 0.15)))
         self.c.drawPath(trunks, self.stroke_paint(ink, max(0.4, 0.55 * self.lw)))
@@ -304,7 +330,7 @@ class Renderer(TransportMixin):
             coast = self.P("coastline")
             if coast is not None:
                 t = time.time()
-                sp = sea_path(coast, self.W, self.H)
+                sp = sea_path(coast, self.W, self.H)  # raster flood + trace (see sea.py)
                 self.timings["sea"] = time.time() - t
                 if sp is not None:
                     paths.append(sp)
@@ -320,6 +346,7 @@ class Renderer(TransportMixin):
                 pe = self.wobble(160)
                 for p in paths:
                     self.c.drawPath(p, self.fill_paint(st["water.fill"], effect=pe))
+            # Waterlines need a raster mask of all water (distance transform), drawn as an image.
             n_lines = int(st["water.waterlines"])
             if n_lines > 0:
                 mask = fx.render_mask(paths, self.W, self.H)
@@ -341,6 +368,8 @@ class Renderer(TransportMixin):
                 self.c.save()
                 if paths:  # river centerlines only where there is no water area already
                     for p in paths:
+                        # Rivers are mapped as an area AND a centerline. Clipping the areas out of the line drawing
+                        # shows the line only where no river polygon exists (small rivers, or gaps in the data).
                         self.c.clipPath(p, skia.ClipOp.kDifference, True)
                 base = float(st["waterways.width"]) * self.lw
                 for cls_set, mul in ((("ditch", "drain"), 0.35), (("stream", "tidal_channel"), 0.55),
@@ -368,7 +397,7 @@ class Renderer(TransportMixin):
         sh = float(st["buildings.shadow"])
         if sh > 0.01 and visible(st["buildings.shadow_color"]):
             levels = pr.geo.num.copy()
-            levels[levels <= 0] = 2.0
+            levels[levels <= 0] = 2.0  # untagged buildings: assume 2 levels
             levels = np.clip(levels, 1, 12)
             ang = math.radians(float(st["buildings.shadow_angle"]))
             L = float(st["buildings.shadow_length"]) * self.lw * 1.2
@@ -379,12 +408,16 @@ class Renderer(TransportMixin):
                 path = self.area_path("buildings", m)
                 if path is None:
                     continue
+                # Shadows grouped into 4 height buckets: one offset path per bucket instead of one per
+                # building, which keeps it a handful of draw calls even for 100 k buildings.
                 d = L * (lo + min(hi, 12)) / 2
                 self.c.save()
                 self.c.translate(math.cos(ang) * d, math.sin(ang) * d)
                 self.c.drawPath(path, p)
                 self.c.restore()
         # fills, possibly from a random palette
+        # Random palette fills: each building gets one palette color (seeded, so stable between renders).
+        # One path per color keeps the draw calls few.
         palette = [x.strip() for x in str(st["buildings.palette"]).split(",") if x.strip()]
         mix = float(st["buildings.palette_mix"])
         rng = np.random.default_rng(self.seed + 991)
@@ -420,6 +453,7 @@ class Renderer(TransportMixin):
             if pr is not None and len(pr.pts):
                 r0 = float(st["points.tree_size"]) * self.u * self.auto
                 path = skia.Path()
+                # Varied crown sizes look natural; per-point loop, but tree counts are only thousands.
                 rs = rng.uniform(0.7, 1.25, len(pr.pts)) * r0
                 for (x, y), r in zip(pr.pts.tolist(), rs.tolist()):
                     if -r <= x <= self.W + r and -r <= y <= self.H + r:
@@ -452,4 +486,5 @@ class Renderer(TransportMixin):
 
 def render(features: dict[str, LayerGeo], region: Region, W: int, H: int, style: dict,
            enabled: dict[str, bool], progress=None, cancel=None) -> np.ndarray:
+    """Convenience wrapper: render one image with a fresh Renderer."""
     return Renderer(features, region, W, H, style, enabled, progress, cancel).run()

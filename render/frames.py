@@ -10,10 +10,12 @@ from .labels import make_font
 from .paint import fill, stroke
 from .style import parse_color
 
+# Graticule steps in degrees that read naturally (1, 2, 2.5, 5 × powers of ten).
 NICE_DEG = [0.0002, 0.0005, 0.001, 0.002, 0.0025, 0.005, 0.01, 0.02, 0.025, 0.05, 0.1, 0.2, 0.25, 0.5, 1, 2, 5]
 
 
 def nice_step(span: float, target: int = 6) -> float:
+    """The nice step closest (in log scale) to `span / target`, i.e. about `target` lines."""
     raw = span / max(1, target)
     return min(NICE_DEG, key=lambda s: abs(math.log(s / raw)))
 
@@ -30,12 +32,14 @@ def graticule(r):
 
 
 def _deg_label(v: float, step: float, lat: bool) -> str:
+    """Degree label with just enough decimals to distinguish neighbouring lines: '6.95°E'."""
     dec = max(0, min(5, int(math.ceil(-math.log10(step))) if step < 1 else 0))
     hemi = ("N" if v >= 0 else "S") if lat else ("E" if v >= 0 else "W")
     return f"{abs(v):.{dec}f}°{hemi}"
 
 
 def draw_grid(r):
+    """Coordinate grid over the map (drawn inside the map clip, before labels are restored)."""
     st = r.st
     if not st["grid.show"]:
         return
@@ -78,6 +82,7 @@ def draw_grid(r):
 
 # ----------------------------------------------------------------------------------------------- frames
 def draw_frame(r):
+    """Frame around the map rect in the configured style."""
     st = r.st
     style = st["frame.style"]
     if style == "none":
@@ -104,6 +109,7 @@ def _frame_ticks(r, rect: skia.Rect, col, fw):
     bw = 6 * u
     outer = rect.makeOutset(bw, bw)
     lx, ly, step = graticule(r)
+    # Paper-colored band between the outer and inner frame rect (even-odd: the map stays visible).
     band = skia.Path()
     band.setFillType(skia.PathFillType.kEvenOdd)
     band.addRect(outer)
@@ -111,6 +117,8 @@ def _frame_ticks(r, rect: skia.Rect, col, fw):
     c.drawPath(band, fill(r.st["background"]))
     # subdivisions: 5 per graticule step
     def edges(ticks, lo, hi):
+        """Subdivision positions (fifths of the graticule step) covering [lo, hi], extended outward
+        from the first graticule line so the pattern lines up with the coordinates."""
         if len(ticks) >= 2:
             d = (ticks[1][1] - ticks[0][1]) / 5
         else:
@@ -128,6 +136,7 @@ def _frame_ticks(r, rect: skia.Rect, col, fw):
         return pos
     xs = edges(lx, rect.left(), rect.right())
     ys = sorted(edges(ly, rect.bottom(), rect.top()))
+    # Every other subdivision is filled dark: the classic alternating border of engraved maps.
     dark = fill(col)
     for i in range(len(xs)):
         a, b = max(rect.left(), xs[i]), min(rect.right(), xs[i + 1] if i + 1 < len(xs) else rect.right())
@@ -143,6 +152,7 @@ def _frame_ticks(r, rect: skia.Rect, col, fw):
     c.drawRect(outer, stroke(col, fw * 0.7))
     c.drawRect(outer.makeOutset(3 * u, 3 * u), stroke(col, fw * 1.6))
     # degree labels in the margin if there is room
+    # Degree labels only if the margin has room for them.
     if r.lay.margin > 16 * u:
         font = make_font(r.st["title.font"], 6.5 * u, italic=True)
         p = fill(col)
@@ -161,6 +171,7 @@ def _frame_ticks(r, rect: skia.Rect, col, fw):
 
 
 def _frame_blueprint(r, rect: skia.Rect, col, fw):
+    """Drafting frame: double line, coordinate ticks with labels, registration crosses."""
     c, u = r.c, r.u
     c.drawRect(rect, stroke(col, fw * 0.8))
     g = 7 * u

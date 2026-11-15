@@ -18,6 +18,8 @@ from .texture import Texture
 
 
 def lonlat_to_world(lon: float, lat: float) -> tuple[float, float]:
+    """lon/lat -> normalized Web Mercator 'world' coordinates in [0, 1] (x east, y south),
+    the coordinate system of slippy-map tiles: tile (z, x, y) covers [x, x+1] / 2^z."""
     lat = max(-85.05112878, min(85.05112878, lat))
     x = (lon + 180.0) / 360.0
     s = math.sin(math.radians(lat))
@@ -26,6 +28,7 @@ def lonlat_to_world(lon: float, lat: float) -> tuple[float, float]:
 
 
 def world_to_lonlat(x: float, y: float) -> tuple[float, float]:
+    """Inverse of lonlat_to_world()."""
     lon = x * 360.0 - 180.0
     lat = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * y))))
     return lon, lat
@@ -36,10 +39,12 @@ def _col(r, g, b, a=1.0) -> int:
 
 
 class RegionPicker:
+    """Slippy map with the editable region rectangle. State: view center (cx, cy) in world
+    coordinates and a fractional zoom level z."""
     def __init__(self, app):
         self.app = app
         self.tiles = TileManager(app.settings)
-        self.cache = LRU(500, on_evict=lambda t: t.release())
+        self.cache = LRU(500, on_evict=lambda t: t.release())  # decoded tiles as GL textures
         r = app.project.region
         self.cx, self.cy = lonlat_to_world(r.center_lon, r.center_lat)
         self.z = 13.0
@@ -58,6 +63,7 @@ class RegionPicker:
         return max(1.0, imgui.get_io().display_framebuffer_scale.x)
 
     def scale(self, z=None) -> float:
+        """Points per world unit: the whole world is 256 × 2^z points wide, like tile zoom levels."""
         return 256.0 * (2.0 ** (self.z if z is None else z))
 
     def w2s(self, x, y) -> ImVec2:
@@ -81,6 +87,7 @@ class RegionPicker:
         x1, y0 = lonlat_to_world(e, n)
         self.cx, self.cy = (x0 + x1) / 2, (y0 + y1) / 2
         span = max(1e-9, max((x1 - x0) / max(1, self._size.x), (y1 - y0) / max(1, self._size.y)))
+        # Zoom so the region fills about half of the view (factor 1.8 leaves context around it).
         self.z = self.target_z = max(2.0, min(18.5, math.log2(1.0 / (span * 256.0 * 1.8))))
 
     # ------------------------------------------------------------------------------ region rect
@@ -97,6 +104,7 @@ class RegionPicker:
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         lon, lat = world_to_lonlat(cx, cy)
         width_merc = abs(x1 - x0) * 2 * math.pi * 6378137.0
+        # world units -> Mercator meters (×2πR) -> ground meters (×cos lat)
         width_km = width_merc * math.cos(math.radians(lat)) / 1000.0
         r.center_lat, r.center_lon = lat, lon
         r.width_km = max(0.1, min(80.0, width_km))
@@ -159,6 +167,7 @@ class RegionPicker:
             sp, wpt = self.anchor
             self.z = nz
             s = self.scale()
+            # Keep the world point under the cursor fixed while zooming.
             self.cx = wpt[0] - (sp.x - self._origin.x - self._size.x / 2) / s
             self.cy = wpt[1] - (sp.y - self._origin.y - self._size.y / 2) / s
         self.cy = min(1.0, max(0.0, self.cy))
@@ -169,12 +178,14 @@ class RegionPicker:
 
     def _draw_tiles(self, dl):
         # upload a few freshly downloaded tiles per frame
+        # Upload at most 8 freshly downloaded tiles per frame so a burst never causes a frame hitch.
         for _ in range(8):
             try:
                 key, img = self.tiles.ready.get_nowait()
             except Exception:  # noqa: BLE001
                 break
             self.cache.put(key, Texture(img, mipmaps=False))
+        # Tile level such that one tile pixel ≈ one physical screen pixel (+1 level on Retina).
         tz = int(max(0, min(19, round(self.z + math.log2(self.fb) - 0.2))))
         n = 2 ** tz
         x0, y0 = self.s2w(self._origin)
@@ -196,6 +207,8 @@ class RegionPicker:
                     continue
                 self.tiles.request(tz, wx, ty)
                 # fallback: draw a parent tile region while loading
+                # The matching quarter (or smaller part) of an already loaded lower-zoom tile, via UVs: zooming
+                # never shows empty squares, just briefly blurrier ones.
                 for up in range(1, 6):
                     pz = tz - up
                     if pz < 0:
@@ -259,6 +272,7 @@ class RegionPicker:
             corners = [a, b, ImVec2(a.x, b.y), ImVec2(b.x, a.y)]
             opposite = [b, a, ImVec2(b.x, a.y), ImVec2(a.x, b.y)]
             near = [i for i, p in enumerate(corners) if abs(p.x - mouse.x) < 9 and abs(p.y - mouse.y) < 9]
+            # Decide the drag mode once, at mouse-down: draw / resize (corner) / move (inside) / pan.
             if clicked_r or io.key_shift:
                 self.mode, self.drag_data = "draw", self.s2w(mouse)
             elif near:
@@ -297,6 +311,7 @@ class RegionPicker:
             mx, my = self.s2w(mouse)
             w = abs(mx - fx)
             # mercator: aspect in world units ~ aspect in ground units at this latitude
+            # The rectangle always has the output's aspect ratio; the width defines the region.
             h = w * asp
             sx = 1 if mx >= fx else -1
             sy = 1 if my >= fy else -1
@@ -305,6 +320,7 @@ class RegionPicker:
             imgui.set_mouse_cursor(imgui.MouseCursor_.resize_nwse)
 
     def _attribution(self, dl):
+        """Tile attribution required by the OSM and CARTO tile terms."""
         txt = "© OpenStreetMap contributors" + (" · © CARTO" if "CARTO" in self.tiles.server else "")
         ts = imgui.calc_text_size(txt)
         o, s = self._origin, self._size

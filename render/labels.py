@@ -13,10 +13,12 @@ import skia
 
 from .style import parse_color
 
+# Typeface lookups go through the system font manager; cache them per (family, bold, italic).
 _TF_CACHE: dict[tuple, skia.Typeface] = {}
 
 
 def typeface(family: str, bold: bool = False, italic: bool = False) -> skia.Typeface:
+    """System font by family name; unknown names fall back to the default font instead of failing."""
     key = (family, bold, italic)
     tf = _TF_CACHE.get(key)
     if tf is None:
@@ -35,17 +37,22 @@ def typeface(family: str, bold: bool = False, italic: bool = False) -> skia.Type
 
 def make_font(family: str, size: float, bold=False, italic=False) -> skia.Font:
     f = skia.Font(typeface(family, bold, italic), max(1.0, size))
+    # Subpixel positioning: glyphs rotated along streets keep even spacing instead of snapping.
     f.setSubpixel(True)
     f.setEdging(skia.Font.Edging.kAntiAlias)
     return f
 
 
+# Importance of place types: lower rank = placed first and drawn larger (PLACE_SIZE factors).
 PLACE_RANK = {"city": 0, "town": 1, "suburb": 2, "quarter": 3, "village": 3, "neighbourhood": 4,
               "island": 4, "locality": 5, "square": 5, "hamlet": 5, "islet": 6}
 PLACE_SIZE = [1.7, 1.45, 1.2, 1.0, 0.85, 0.75, 0.7]
 
 
 class Occupancy:
+    """Coarse boolean grid of occupied space; a label is placed only where all its cells are free.
+
+    Cheap, conservative collision test: boxes are rounded outward to whole cells."""
     def __init__(self, W: int, H: int, cell: float, bounds: tuple | None = None):
         self.cell = max(2.0, cell)
         self.grid = np.zeros((int(H / self.cell) + 2, int(W / self.cell) + 2), bool)
@@ -82,6 +89,9 @@ def join_lines(lines: list[np.ndarray], tol: float = 1.0) -> list[np.ndarray]:
     def k(p):
         return int(round(p[0] / tol)), int(round(p[1] / tol))
 
+    # OSM splits a street into many ways (at every junction or tag change). Joining same-name pieces
+    # by shared endpoints gives long chains, so a name can be placed once along its street instead of
+    # being squeezed onto each short segment.
     ends = defaultdict(list)
     for i, l in enumerate(lines):
         ends[k(l[0])].append(i)
@@ -93,6 +103,7 @@ def join_lines(lines: list[np.ndarray], tol: float = 1.0) -> list[np.ndarray]:
             continue
         used[i] = True
         chain = lines[i]
+        # Extend at the end, then reverse and extend again (= at the start).
         for _side in range(2):
             while True:
                 e = k(chain[-1])
@@ -108,6 +119,7 @@ def join_lines(lines: list[np.ndarray], tol: float = 1.0) -> list[np.ndarray]:
 
 
 class LabelPlacer:
+    """Places and draws all labels of one render, most important first (see run())."""
     def __init__(self, r):
         self.r = r
         st = r.st
@@ -121,6 +133,7 @@ class LabelPlacer:
         self.clip = (lay.map_x, lay.map_y, lay.map_x + lay.map_w, lay.map_y + lay.map_h)
         self.occ = Occupancy(r.W, r.H, 3 * r.u, self.clip)
         # leave room for overlays drawn later
+        # Block the areas where compass, scale bar, title and attribution will be drawn later.
         self._reserve_overlays()
 
     def _reserve_overlays(self):
@@ -141,6 +154,7 @@ class LabelPlacer:
 
     # -------------------------------------------------------------------------------- drawing
     def paints(self, color, alpha=1.0):
+        """Fill paint and optional halo paint (a stroke drawn under the text for legibility)."""
         fill = skia.Paint(AntiAlias=True)
         r, g, b, a = parse_color(color)
         fill.setColor4f(skia.Color4f(r, g, b, a * alpha))
@@ -165,7 +179,7 @@ class LabelPlacer:
         """Centered (multi-line) horizontal label with letter spacing. Returns True if placed."""
         lines = text.split("\n")
         m = font.getMetrics()
-        cap = -m.fAscent * 0.72
+        cap = -m.fAscent * 0.72  # approx. cap height: used to center text vertically on its anchor
         lh = (m.fDescent - m.fAscent) * 1.05
         blobs, boxes = [], []
         total_h = lh * (len(lines) - 1)
@@ -178,6 +192,8 @@ class LabelPlacer:
             x = cx - tw / 2
             y = cy - total_h / 2 + li * lh + cap / 2
             xs = x + np.concatenate([[0], np.cumsum(w[:-1] + spacing)])
+            # One RSXform (rotation/scale + translation) per glyph, here unrotated: this gives full control
+            # over letter spacing, which skia's plain text drawing does not offer.
             xf = [skia.RSXform(1, 0, float(px), float(y)) for px in xs]
             blobs.append(skia.TextBlob.MakeFromRSXform(line, xf, font))
             boxes.append((x - self.halo_w, y - cap - self.halo_w, x + tw + self.halo_w, y + m.fDescent * 0.5))
@@ -197,10 +213,12 @@ class LabelPlacer:
         n = len(glyphs)
         if n == 0 or len(pts) < 2:
             return 0
+        # Glyph advances (+ letter spacing) define where along the line each glyph goes.
         w = np.asarray(font.getWidths(glyphs), np.float64) + spacing
         total = float(w.sum())
         d = np.diff(pts.astype(np.float64), axis=0)
         seg = np.hypot(d[:, 0], d[:, 1])
+        # Remove zero-length segments (duplicate points) so tangents are always defined.
         keep = seg > 1e-6
         if not keep.any():
             return 0
@@ -212,6 +230,7 @@ class LabelPlacer:
             return 0
         m = font.getMetrics()
         cap = -m.fAscent * 0.70
+        # Candidate positions: the middle, or evenly repeated along long streets (`repeat` px apart).
         centers = [length / 2]
         if repeat > 0 and length > total + repeat:
             k = int((length - total) // repeat)
@@ -234,6 +253,10 @@ class LabelPlacer:
         return placed
 
     def _layout_along(self, pts, cum, ctr, w, cap):
+        """Glyph transforms for text centered at arc length `ctr`, or None if the line is too curvy.
+
+        Each glyph's center sits at its arc length; its angle is the chord between the points at
+        ±half its width, which is smoother than the angle of a single segment."""
         total = w.sum()
         length = cum[-1]
         s0 = ctr - total / 2
@@ -247,6 +270,7 @@ class LabelPlacer:
         tx, ty = bx - ax, by - ay
         tl = np.maximum(1e-9, np.hypot(tx, ty))
         tx, ty = tx / tl, ty / tl
+        # Text running right-to-left would be upside down; flip the line instead.
         if tx.mean() < 0:  # keep text upright: lay it out on the reversed line
             rp = pts[::-1]
             rc = length - cum[::-1]
@@ -269,20 +293,26 @@ class LabelPlacer:
     def _finish_along(self, pts, cum, sc, w, tx, ty, cap):
         ang = np.arctan2(ty, tx)
         if len(ang) > 1:
+            # Angle differences wrapped to [-π, π] via complex numbers. Reject sharp bends (> 0.5 rad between
+            # neighbouring glyphs) and too much total turning: such labels become unreadable.
             da = np.abs(np.angle(np.exp(1j * np.diff(ang))))
             if da.max() > 0.5 or da.sum() > 1.3:
                 return None
         cx, cy = np.interp(sc, cum, pts[:, 0]), np.interp(sc, cum, pts[:, 1])
+        # Normal to the line. The glyph origin is moved back by half its width and down by half the cap
+        # height, so the glyph is centered on the line in both directions.
         nx, ny = -ty, tx
         ox = cx - tx * w / 2 + nx * cap / 2
         oy = cy - ty * w / 2 + ny * cap / 2
         xf = [skia.RSXform(float(c), float(s), float(x), float(y)) for c, s, x, y in zip(tx, ty, ox, oy)]
+        # Collision boxes: a square around each glyph center, which covers any rotation.
         hs = np.maximum(w, cap) * 0.6 + self.halo_w
         boxes = [(float(x - h), float(y - h), float(x + h), float(y + h)) for x, y, h in zip(cx, cy, hs)]
         return xf, boxes
 
     # -------------------------------------------------------------------------------- label kinds
     def run(self):
+        """Priority order: places, area names, streets, rivers, POIs. Earlier labels win collisions."""
         r = self.r
         if r.on("place_labels"):
             self.places()
@@ -301,7 +331,7 @@ class LabelPlacer:
             return
         g = pr.geo
         ranks = np.array([PLACE_RANK.get(c, 6) for c in g.cls])
-        order = np.lexsort((-g.num, ranks))
+        order = np.lexsort((-g.num, ranks))  # by rank, then by population (largest first)
         base = self.size * float(self.st["labels.place_scale"])
         upper = bool(self.st["labels.uppercase_places"])
         ls = float(self.st["labels.letter_spacing"])
@@ -311,6 +341,7 @@ class LabelPlacer:
             if not name:
                 continue
             rk = int(ranks[i])
+            # A city or town label in the middle of a map of that city is noise; the title already names it.
             if (rk == 0 and wkm < 12) or (rk == 1 and wkm < 4):
                 continue  # the whole map is inside this place; the title names it
             x, y = pr.pts[i]
@@ -318,6 +349,7 @@ class LabelPlacer:
                 continue
             size = base * PLACE_SIZE[min(rk, 6)]
             text = name.upper() if (upper and rk <= 4) else name
+            # Wrap long names at the space nearest the middle.
             if len(text) > 16 and " " in text:
                 mid = len(text) // 2
                 cut = min((abs(j - mid), j) for j, ch in enumerate(text) if ch == " ")[1]
@@ -327,6 +359,11 @@ class LabelPlacer:
                             pad=size * 0.8)
 
     def _interior_point(self, pr, feat: int):
+        """Best label point inside an area: the pole of inaccessibility, approximated on a raster.
+
+        Rasterize the feature (96 px on its longest side, clipped to the visible map), run a distance
+        transform and take the pixel farthest from any edge. Unlike the centroid, this point is
+        always inside, even for L-shaped parks or crescent lakes. Returns (x, y, inscribed radius)."""
         parts = np.arange(pr.geo.feat_part[feat], pr.geo.feat_part[feat + 1])
         if len(parts) == 0:
             return None
@@ -376,6 +413,7 @@ class LabelPlacer:
         jobs.sort(key=lambda j: -j[0])
         green = parse_color(st["areas.forest"])
         lab = parse_color(st["labels.color"])
+        # Park names: the label color shifted towards a dark green derived from the style.
         park_col = tuple(lab[c] * 0.55 + green[c] * 0.45 * 0.6 for c in range(3)) + (lab[3],)
         for _a, key, i, nm, italic, color, pr in jobs[:200]:
             ip = self._interior_point(pr, i)
@@ -391,11 +429,13 @@ class LabelPlacer:
                 cut = min((abs(j - mid), j) for j, ch in enumerate(nm) if ch == " ")[1]
                 text = nm[:cut] + "\n" + nm[cut + 1:]
                 tw = max(font.measureText(t) for t in text.split("\n"))
+            # Only label areas that can hold the text (with some overflow allowed: text is wide, not round).
             if tw > rad * 3.4 or size > rad * 1.6:
                 continue
             self.horizontal(text, font, x, y, spacing=size * 0.04, color=color or park_col, pad=size)
 
     def _named_lines(self, key: str, cls_filter=None):
+        """(length, name, chain) of joined same-name lines of a layer, longest first."""
         pr = self.r.P(key)
         if pr is None:
             return []
@@ -424,6 +464,7 @@ class LabelPlacer:
         spec = [("roads_major", None, 1.1, True), ("roads_medium", None, 1.0, False),
                 ("roads_minor", None, 0.88, False), ("paths", {"pedestrian"}, 0.8, False),
                 ("roads_service", None, 0.75, False)]
+        # Long streets get their name repeated; the density setting controls how often.
         repeat_base = self.size * 40 / max(0.1, self.density)
         for key, flt, mul, bold in spec:
             if not self.r.on(key):
@@ -456,6 +497,7 @@ class LabelPlacer:
         ps = float(self.st["points.size"]) * self.u
         g = pr.geo
         cnt = 0
+        # POI names are the lowest priority and capped, otherwise they bury the map.
         limit = int(300 * self.density)
         for i in range(g.n):
             nm = g.names[i]

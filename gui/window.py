@@ -18,6 +18,7 @@ class WindowMixin:
     """Mixed into App: everything that builds the window around the panels."""
 
     def map_window(self):
+        """The 'Map' window: toolbar (zoom, render, export, quick style switch) above the map view."""
         v = self.view
         if imgui.button(f"{fa.ICON_FA_EXPAND} Fit"):
             v.fit()
@@ -61,6 +62,7 @@ class WindowMixin:
         v.gui(hud=self._hud, empty_text="Choose a region, then press Render (R)")
 
     def _hud(self, dl, origin, size):
+        """Overlay drawn on top of the map view: progress plate and the 'settings changed' badge."""
         col = imgui.get_color_u32
         sig_now = self.signature(self.image_scale if self.image is not None else self.settings.preview_scale)
         outdated = self.image is not None and sig_now != self.rendered_sig and not self.settings.auto_render
@@ -79,6 +81,7 @@ class WindowMixin:
             bar0 = ImVec2(p0.x + 12, p0.y + 23)
             bw = w - 24
             dl.add_rect_filled(bar0, ImVec2(bar0.x + bw, bar0.y + 4), col(ImVec4(1, 1, 1, 0.15)), 2)
+            # Unknown duration (downloads, extraction): an indeterminate sliding bar.
             if frac is None:
                 t = (time.time() * 0.8) % 1.0
                 a = bar0.x + bw * max(0.0, t - 0.25)
@@ -94,6 +97,7 @@ class WindowMixin:
             dl.add_text(ImVec2(p0.x + 8, p0.y + 5), col(ImVec4(1, 1, 1, 1)), txt)
 
     def status_bar(self):
+        """Status bar: data/render status on the left, cursor coordinates and zoom on the right."""
         ds = self.data.status
         if ds.busy:
             spin = "|/-\\"[int(time.time() * 8) % 4]
@@ -112,10 +116,13 @@ class WindowMixin:
         if ll:
             right = format_coord(ll[0], ll[1], 5) + "     " + right
         # hello_imgui draws its FPS / idling widgets at the right end of the status bar
+        # Hello ImGui draws its FPS/idling widgets at the right end of the bar after this callback,
+        # so leave them room.
         imgui.same_line(max(imgui.get_cursor_pos_x() + 20, imgui.get_window_width() - em(33)))
         imgui.text_disabled(right)
 
     def menus(self):
+        """Menu bar. Hello ImGui provides the View menu (window visibility, layouts, themes)."""
         rp = hello_imgui.get_runner_params()
         if imgui.begin_menu("File"):
             if imgui.menu_item(f"{fa.ICON_FA_FILE} New project", "", False)[0]:
@@ -164,6 +171,7 @@ class WindowMixin:
         hello_imgui.show_view_menu(rp)
         if imgui.begin_menu("Help"):
             dp = rp.docking_params
+            # The demos are dockable windows that start hidden; the menu toggles their visibility.
             for name in ("Dear ImGui Demo", "ImPlot Demo"):
                 w = dp.dockable_window_of_name(name)
                 if w is not None and imgui.menu_item(name, "", w.is_visible)[0]:
@@ -181,12 +189,14 @@ class WindowMixin:
                 self._show_about = True
             imgui.end_menu()
 
+    # Visibility of the floating tool windows opened from the Help menu.
     _show_style_editor = False
     _show_metrics = False
     _show_controls = False
     _show_about = False
 
     def floating_windows(self):
+        """Non-docked tool windows and popups (style editor, metrics, controls, about)."""
         if self._show_style_editor:
             opened, self._show_style_editor = imgui.begin("Dear ImGui Style Editor", self._show_style_editor)
             if opened:
@@ -228,15 +238,18 @@ class WindowMixin:
 
     # ======================================================================================== runner
     def run(self):
+        """Configure Hello ImGui and run the main loop until the window closes."""
         rp = hello_imgui.RunnerParams()
         rp.app_window_params.window_title = f"{APP_TITLE} {VERSION}"
         rp.app_window_params.window_geometry.size = (1600, 1000)
         rp.app_window_params.restore_previous_geometry = True
+        # OpenGL 3, because textures are created with PyOpenGL (gui/texture.py).
         rp.renderer_backend_type = hello_imgui.RendererBackendType.open_gl3
         rp.callbacks.default_icon_font = hello_imgui.DefaultIconFont.font_awesome6
         rp.imgui_window_params.default_imgui_window_type = (
             hello_imgui.DefaultImGuiWindowType.provide_full_screen_dock_space)
-        rp.imgui_window_params.enable_viewports = False
+            # One dock space filling the window; all panels are DockableWindows inside it.
+        rp.imgui_window_params.enable_viewports = False  # multi-viewports (windows dragged out of the app) stay off
         rp.imgui_window_params.show_menu_bar = True
         rp.imgui_window_params.show_menu_app = False
         rp.imgui_window_params.show_menu_view = False
@@ -249,13 +262,17 @@ class WindowMixin:
         rp.callbacks.show_status = self.status_bar
         rp.callbacks.show_gui = self.show_gui
         rp.callbacks.before_exit = self._before_exit
+        # Idle at 12 FPS when nothing happens (saves battery); any input wakes it up immediately.
         rp.fps_idling.fps_idle = 12.0
+        # The window layout is stored in the user's config folder, not in the working directory.
         rp.ini_folder_type = hello_imgui.IniFolderType.app_user_config_folder
         rp.ini_filename = f"{APP_NAME}/layout.ini"
         rp.docking_params = self._layout()
+        # Automated test runs (--frames): no idling, and a separate layout file.
         if self._frames:
             rp.fps_idling.enable_idling = False
             rp.ini_filename = f"{APP_NAME}/layout_test.ini"
+        # ImmApp creates the ImPlot context, needed by the ImPlot demo window.
         addons = immapp.AddOnsParams(with_implot=True)
         immapp.run(rp, addons)
         if self._screenshot:
@@ -269,11 +286,13 @@ class WindowMixin:
         self.data.cancel()
 
     def _layout(self) -> hello_imgui.DockingParams:
+        """Default docking layout, defined in code (View → Restore Layout returns to it)."""
         def split(initial, new, direction, ratio):
             s = hello_imgui.DockingSplit()
             s.initial_dock, s.new_dock, s.direction, s.ratio = initial, new, direction, ratio
             return s
 
+        # Split order matters: the bottom split first makes the bottom panel span the full width.
         splits = [
             split("MainDockSpace", "BottomSpace", imgui.Dir.down, 0.20),
             split("MainDockSpace", "LeftSpace", imgui.Dir.left, 0.21),

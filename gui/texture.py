@@ -6,6 +6,8 @@ import numpy as np
 from imgui_bundle import imgui
 from OpenGL import GL
 
+# GL objects may only be deleted in the thread that owns the GL context (the GUI thread) and not
+# while a frame still references them, so deletions are deferred to the start of the next frame.
 _trash: list[int] = []
 _max_size: int | None = None
 
@@ -24,6 +26,7 @@ class Texture:
     def __init__(self, img: np.ndarray, mipmaps: bool = True):
         h, w = img.shape[:2]
         lim = max_texture_size()
+        # GL_MAX_TEXTURE_SIZE (16384 on Apple Silicon) is a hard limit; the export keeps full size.
         if max(w, h) > lim:  # very large posters: display a downscaled copy
             k = lim / max(w, h)
             img = cv2.resize(img, (int(w * k), int(h * k)), interpolation=cv2.INTER_AREA)
@@ -35,17 +38,19 @@ class Texture:
         self.mipmaps = mipmaps
         self.id = int(GL.glGenTextures(1))
         GL.glBindTexture(GL.GL_TEXTURE_2D, self.id)
-        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)
+        GL.glPixelStorei(GL.GL_UNPACK_ALIGNMENT, 1)  # rows are tightly packed (any width)
         GL.glTexImage2D(GL.GL_TEXTURE_2D, 0, GL.GL_RGBA8, w, h, 0, GL.GL_RGBA, GL.GL_UNSIGNED_BYTE, img)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_S, GL.GL_CLAMP_TO_EDGE)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_WRAP_T, GL.GL_CLAMP_TO_EDGE)
         if mipmaps:
+            # Mipmaps make zoomed-out views smooth instead of aliased/sparkly (trilinear filtering).
             GL.glGenerateMipmap(GL.GL_TEXTURE_2D)
             GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR_MIPMAP_LINEAR)
         else:
             GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MIN_FILTER, GL.GL_LINEAR)
         GL.glTexParameteri(GL.GL_TEXTURE_2D, GL.GL_TEXTURE_MAG_FILTER, GL.GL_LINEAR)
         self._nearest = False
+        # Dear ImGui 1.92 refers to textures through ImTextureRef; a raw GL id works for user textures.
         self.ref = imgui.ImTextureRef(self.id)
 
     def set_nearest(self, nearest: bool):

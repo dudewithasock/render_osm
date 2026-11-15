@@ -10,6 +10,7 @@ from .common import em
 
 
 class StylePanel:
+    """Style preset selection and an editor generated from the style schema (render/style.py)."""
     def __init__(self, app):
         self.app = app
         self.filter = ""
@@ -73,6 +74,7 @@ class StylePanel:
             if not params:
                 continue
             if flt:
+                # While filtering, open every group that has matches.
                 imgui.set_next_item_open(True)
             elif gi == 0:
                 imgui.set_next_item_open(True, imgui.Cond_.once)
@@ -100,6 +102,7 @@ class StylePanel:
             imgui.end_popup()
 
     def param(self, q: S.Param):
+        """One editor row for a parameter; the widget follows `q.kind`. Right-click resets the value."""
         app = self.app
         st = app.project.style
         v = st.get(q.key, q.default)
@@ -108,6 +111,8 @@ class StylePanel:
         imgui.set_next_item_width(w)
         if q.kind == "color":
             col = list(S.parse_color(v))
+            # Compact swatch (no numeric inputs); the picker popup has an alpha bar because alpha 0 is
+            # how styles switch elements off.
             flags = (imgui.ColorEditFlags_.alpha_bar | imgui.ColorEditFlags_.alpha_preview_half |
                      imgui.ColorEditFlags_.no_inputs)
             c, col = imgui.color_edit4(q.label, col, flags)
@@ -139,6 +144,7 @@ class StylePanel:
                 imgui.end_combo()
         elif q.kind == "font":
             if imgui.begin_combo(q.label, str(v), imgui.ComboFlags_.height_largest):
+                # Fresh filter and keyboard focus each time the font list opens: just start typing.
                 if imgui.is_window_appearing():
                     self.font_filter = ""
                     imgui.set_keyboard_focus_here()

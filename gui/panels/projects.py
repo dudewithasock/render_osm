@@ -15,6 +15,7 @@ from .common import em, reveal, short_path
 
 
 class ProjectsPanel:
+    """Project bar (name, save, open, new) and a horizontally scrolling thumbnail gallery."""
     def __init__(self, app):
         self.app = app
         self.items = []
@@ -23,6 +24,7 @@ class ProjectsPanel:
         self.confirm_delete = None
 
     def refresh(self):
+        """Rescan the projects folder on the next frame (it is also rescanned every 3 s)."""
         self._scan_time = 0.0
 
     def gui(self):
@@ -72,6 +74,7 @@ class ProjectsPanel:
     def card(self, it, h):
         app = self.app
         imgui.begin_group()
+        # Thumbnail textures are cached by path + mtime, so re-saving a project refreshes its card.
         key = f"{it.thumb}:{it.thumb.stat().st_mtime if it.thumb and it.thumb.exists() else 0}"
         tex = self.thumbs.get(key)
         if tex is None and it.thumb is not None:

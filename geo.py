@@ -6,26 +6,30 @@ from dataclasses import dataclass
 
 import numpy as np
 
-EARTH_R = 6378137.0
-MAX_LAT = 85.05112878
+EARTH_R = 6378137.0  # WGS84 semi-major axis, the sphere radius of Web Mercator (EPSG:3857)
+MAX_LAT = 85.05112878  # latitude where the Mercator square ends (y = ±πR)
 
 
 def merc(lon, lat):
     """lon/lat degrees -> Web Mercator meters (works on scalars and arrays)."""
     lon = np.asarray(lon, dtype=np.float64)
     lat = np.clip(np.asarray(lat, dtype=np.float64), -MAX_LAT, MAX_LAT)
+    # Web Mercator: x is linear in longitude, y = R·ln(tan(π/4 + φ/2)) stretches toward the poles.
+    # It is conformal (shapes are preserved locally), which suits map art, and matches OSM tiles.
     x = EARTH_R * np.radians(lon)
     y = EARTH_R * np.log(np.tan(np.pi / 4 + np.radians(lat) / 2))
     return x, y
 
 
 def unmerc(x, y):
+    """Inverse of merc(): Web Mercator meters -> lon/lat degrees."""
     lon = np.degrees(np.asarray(x, dtype=np.float64) / EARTH_R)
     lat = np.degrees(2 * np.arctan(np.exp(np.asarray(y, dtype=np.float64) / EARTH_R)) - np.pi / 2)
     return lon, lat
 
 
 def haversine_m(lat1, lon1, lat2, lon2) -> float:
+    """Great-circle distance in meters; turns a search result's bbox into a map width."""
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dp, dl = p2 - p1, math.radians(lon2 - lon1)
     a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
@@ -54,12 +58,16 @@ class Region:
 
     def bbox(self, aspect_h_over_w: float) -> tuple[float, float, float, float]:
         """(south, west, north, east) for a map with the given aspect ratio."""
+        # A virtual 1000 px wide frame: only the aspect ratio matters for the bbox.
         f = MapFrame(self, 1000, max(1, int(round(1000 * aspect_h_over_w))))
         return f.bbox()
 
 
 class MapFrame:
     """Maps lon/lat onto a pixel rectangle (x0, y0, w, h) inside an image."""
+    # Mercator stretches distances by k = 1/cos(lat), so a ground width of W km spans W·k Mercator
+    # kilometers at the center latitude. Using the center's factor for the whole map is accurate
+    # enough for city-sized regions; only the scale bar depends on it.
 
     def __init__(self, region: Region, w: float, h: float, x0: float = 0.0, y0: float = 0.0):
         self.region = region
@@ -70,7 +78,7 @@ class MapFrame:
         self.s = self.w / merc_w  # px per mercator meter
         cx, cy = merc(region.center_lon, lat)
         self.mx0 = float(cx) - merc_w / 2
-        self.my0 = float(cy) + (self.h / self.s) / 2
+        self.my0 = float(cy) + (self.h / self.s) / 2  # top edge in Mercator y (north up)
 
     @property
     def meters_per_px(self) -> float:
@@ -81,6 +89,8 @@ class MapFrame:
         """(N,2) lon/lat -> (N,2) float32 pixel coordinates."""
         if len(lonlat) == 0:
             return np.zeros((0, 2), np.float32)
+        # float64 math because Mercator values reach ~2e7 m; float32 is plenty for pixels and is what
+        # skia consumes. Pixel y grows downward, hence (my0 - y).
         x, y = merc(lonlat[:, 0], lonlat[:, 1])
         out = np.empty((len(lonlat), 2), np.float64)
         out[:, 0] = (x - self.mx0) * self.s + self.ox
@@ -106,6 +116,8 @@ class MapFrame:
 def expand_bbox(bbox, frac: float = 0.08, snap: float = 0.002):
     """Grow a (s, w, n, e) bbox by a fraction and snap outward to a grid (improves cache hits)."""
     s, w, n, e = bbox
+    # The margin avoids clipped features at the map edge; snapping makes small pans produce the
+    # same bbox, so cached downloads are reused.
     dy, dx = (n - s) * frac, (e - w) * frac
     s, w, n, e = s - dy, w - dx, n + dy, e + dx
     return (math.floor(s / snap) * snap, math.floor(w / snap) * snap,

@@ -200,15 +200,20 @@ render/       skia renderer: styles, layers, labels, overlays, raster effects (n
 osm/          Overpass + PBF loading, tag classification, numpy geometry parsing
 downloads/    put .osm.pbf extracts here (git-ignored)
 examples/     rendered examples used in this README
+doc/          design documentation
 ```
 
 Run everything from the repository root (`python main.py`); the modules import each
 other as top-level modules (`from render import style`).
 
+**For the full design (GUI stack, libraries, data pipeline, rendering, artistic effects,
+project format and performance), see [`doc/DESIGN.md`](doc/DESIGN.md).**
+
 * **Why imgui-bundle instead of Dear PyGui?** imgui-bundle exposes the real, current
-  Dear ImGui (docking branch) in immediate mode, including programmatic dock layouts,
-  `ShowDemoWindow`, ImPlot, horizontal trackpad scrolling and native file dialogs.
-  Dear PyGui is a retained-mode wrapper with its own demo.
+  Dear ImGui (docking branch) in immediate mode, with dock layouts defined in code,
+  direct access to input (e.g. horizontal trackpad scrolling) and draw lists, ImPlot and
+  native file dialogs. Dear PyGui is a retained-mode wrapper (items plus callbacks); it can
+  also show the ImGui demo, but dock layouts can only be restored from an init file.
 * Skia keeps the Python GIL while drawing, so rendering runs in a separate process
   and the GUI stays at its normal frame rate during long renders.
 * Geometry is stored as flat numpy arrays and converted to skia paths through skia's

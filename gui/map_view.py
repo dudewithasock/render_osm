@@ -27,6 +27,7 @@ def _col(r, g, b, a=1.0) -> int:
 
 
 class MapView:
+    """Scrollable, zoomable view of the rendered image (one textured quad drawn with ImDrawList)."""
     def __init__(self, settings):
         self.settings = settings
         self.tex: Texture | None = None
@@ -41,10 +42,11 @@ class MapView:
         self._win_pos = ImVec2(0, 0)
         self._avail = ImVec2(1, 1)
         self.hover_doc: tuple[float, float] | None = None
-        self.pad = 28.0
+        self.pad = 28.0  # margin around the image (points) so its edges and drop shadow stay visible
 
     # ---------------------------------------------------------------------------------- image
     def set_image(self, img, doc_w: int, doc_h: int):
+        """Show a new render. `doc_*` is the final output size; previews are stretched to it."""
         new = Texture(img, mipmaps=True)
         if self.tex is not None:
             self.tex.release()
@@ -70,6 +72,7 @@ class MapView:
         self._fit_pending = True
 
     def actual_size(self):
+        """100 %: one output pixel per physical screen pixel (half a point on Retina displays)."""
         self._zoom_to(1.0 / self.fb, self._view_center())
 
     def zoom_by(self, factor: float, screen_pt: ImVec2 | None = None):
@@ -79,6 +82,7 @@ class MapView:
         return ImVec2(self._win_pos.x + self._avail.x / 2, self._win_pos.y + self._avail.y / 2)
 
     def _doc_at(self, screen_pt: ImVec2, zoom: float | None = None) -> tuple[float, float]:
+        """Document (output image) coordinates under a screen point."""
         z = zoom or self.zoom
         offx, offy = self._offsets(z)
         x = (screen_pt.x - self._win_pos.x - offx + self.scroll[0]) / z
@@ -86,6 +90,7 @@ class MapView:
         return x, y
 
     def _zoom_to(self, z: float, screen_pt: ImVec2):
+        """Start an animated zoom to `z` that keeps the document point under `screen_pt` fixed."""
         z = min(ZOOM_MAX, max(self._min_zoom(), z))
         self.anchor_screen = screen_pt
         self.anchor_doc = self._doc_at(screen_pt)
@@ -103,11 +108,14 @@ class MapView:
                                  (self._avail.y - 2 * self.pad) / self.doc_h))
 
     def _content(self, z: float) -> tuple[float, float]:
+        """Scrollable content size: the zoomed image plus padding, at least the visible area (minus the
+        scrollbar thickness, so a fitting image never triggers a needless scrollbar)."""
         sb = imgui.get_style().scrollbar_size
         return (max(self.doc_w * z + 2 * self.pad, self._avail.x - sb),
                 max(self.doc_h * z + 2 * self.pad, self._avail.y - sb))
 
     def _offsets(self, z: float) -> tuple[float, float]:
+        """Image position inside the content: centered when smaller than the view."""
         cw, ch = self._content(z)
         return (cw - self.doc_w * z) / 2, (ch - self.doc_h * z) / 2
 
@@ -116,6 +124,7 @@ class MapView:
         self.zoom = z
         offx, offy = self._offsets(z)
         cw, ch = self._content(z)
+        # Solve  screen = window_pos + offset - scroll + doc × z  for scroll, with doc and screen fixed.
         sx = self._win_pos.x + offx + self.anchor_doc[0] * z - self.anchor_screen.x
         sy = self._win_pos.y + offy + self.anchor_doc[1] * z - self.anchor_screen.y
         sx = min(max(0.0, sx), max(0.0, cw - self._avail.x))
@@ -124,6 +133,7 @@ class MapView:
         self._set_scroll = ImVec2(sx, sy)
 
     def _pan(self, dx: float, dy: float):
+        """Scroll by (dx, dy) points; applied through set_next_window_scroll on the next frame."""
         cw, ch = self._content(self.zoom)
         sx = min(max(0.0, self.scroll[0] + dx), max(0.0, cw - self._avail.x))
         sy = min(max(0.0, self.scroll[1] + dy), max(0.0, ch - self._avail.y))
@@ -145,6 +155,8 @@ class MapView:
             self.scroll = [(cw - avail.x) / 2 if cw > avail.x else 0.0, (ch - avail.y) / 2 if ch > avail.y else 0.0]
             self._set_scroll = ImVec2(*self.scroll)
         # smooth zoom animation (log-space interpolation)
+        # Exponential approach to the target zoom in log space: equally smooth at 10 % and 1000 %, and
+        # frame-rate independent because it uses delta_time.
         if abs(math.log(self.target / self.zoom)) > 1e-4:
             k = 1.0 - math.exp(-io.delta_time * 16.0)
             z = math.exp(math.log(self.zoom) + (math.log(self.target) - math.log(self.zoom)) * k)
@@ -153,17 +165,21 @@ class MapView:
             self._apply_zoom(z)
         z = self.zoom
         cw, ch = self._content(z)
+        # Declaring the content size (instead of submitting a huge dummy item) lets ImGui draw native
+        # scrollbars of the right size; set_next_window_scroll applies our pan/zoom scroll position.
         imgui.set_next_window_content_size(ImVec2(cw, ch))
         if self._set_scroll is not None:
             imgui.set_next_window_scroll(self._set_scroll)
             self._set_scroll = None
         imgui.push_style_var(imgui.StyleVar_.window_padding, ImVec2(0, 0))
         imgui.push_style_color(imgui.Col_.child_bg, imgui.ImVec4(0.11, 0.115, 0.125, 1.0))
+        # no_scroll_with_mouse: ImGui's own wheel scrolling is coarse; _handle_wheel does it smoothly.
         flags = (imgui.WindowFlags_.horizontal_scrollbar | imgui.WindowFlags_.no_scroll_with_mouse |
                  imgui.WindowFlags_.no_move)
         imgui.begin_child("##map_canvas", avail, imgui.ChildFlags_.none, flags)
         imgui.pop_style_color()
         imgui.pop_style_var()
+        # Read back: the user may have dragged a scrollbar.
         self.scroll = [imgui.get_scroll_x(), imgui.get_scroll_y()]
         self._win_pos = imgui.get_window_pos()
         wp = self._win_pos
@@ -174,9 +190,11 @@ class MapView:
         br = ImVec2(tl.x + self.doc_w * z, tl.y + self.doc_h * z)
 
         if self.tex is not None and self.doc_w > 0:
+            # Soft drop shadow from three translucent rounded rects.
             for i, a in ((10, 0.05), (6, 0.08), (3, 0.12)):
                 dl.add_rect_filled(ImVec2(tl.x - i + 3, tl.y - i + 5), ImVec2(br.x + i + 3, br.y + i + 5),
                                    _col(0, 0, 0, a), i)
+            # Crisp pixels above 300 %.
             self.tex.set_nearest(z * self.fb > 3.0)
             dl.add_image(self.tex.ref, tl, br)
         elif empty_text:
@@ -189,6 +207,7 @@ class MapView:
         vis_w = wsize.x - (sb if ch > wsize.y else 0)
         vis_h = wsize.y - (sb if cw > wsize.x else 0)
         imgui.set_cursor_pos(ImVec2(self.scroll[0], self.scroll[1]))
+        # An invisible button captures clicks and drags without stealing them from the scrollbars.
         imgui.invisible_button("##map_input", ImVec2(max(1, vis_w), max(1, vis_h)),
                                imgui.ButtonFlags_.mouse_button_left | imgui.ButtonFlags_.mouse_button_middle)
         hovered = imgui.is_item_hovered()
@@ -217,9 +236,11 @@ class MapView:
         imgui.end_child()
 
     def _handle_wheel(self, io, mouse):
+        """Trackpad-first: two-finger scrolling (vertical + horizontal) pans, Cmd/Ctrl + scroll zooms."""
         wy, wx = io.mouse_wheel, io.mouse_wheel_h
         if wy == 0 and wx == 0:
             return
+        # On macOS ImGui maps Cmd to Ctrl; accept both so Ctrl+scroll also works.
         zoom_mod = io.key_ctrl or io.key_super
         if zoom_mod or self.settings.wheel_zooms:
             amount = wy if wy != 0 else wx

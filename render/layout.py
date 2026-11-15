@@ -28,10 +28,12 @@ class PageLayout:
 
 def page_layout(W: int, H: int, style: dict) -> PageLayout:
     short = max(1, min(W, H))
+    # Every size in a style is a multiple of u, so a 50 % preview is an exact miniature of the export.
     u = short / 1000.0
     margin = float(style.get("frame.margin", 0.0)) * short
     band_h = 0.0
     if style.get("title.position") == "band":
+        # Room for the title (~1×), the separator and the subtitle (~0.3×) plus spacing.
         band_h = float(style.get("title.size", 50.0)) * u * 2.4
     mw = max(16.0, W - 2 * margin)
     mh = max(16.0, H - 2 * margin - band_h)
@@ -39,4 +41,5 @@ def page_layout(W: int, H: int, style: dict) -> PageLayout:
 
 
 def map_aspect(W: int, H: int, style: dict) -> float:
+    """Height/width of the map area: the GUI needs it to know which bbox to download."""
     return page_layout(W, H, style).aspect

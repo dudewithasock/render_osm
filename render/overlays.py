@@ -17,6 +17,7 @@ from .style import parse_color
 
 # ----------------------------------------------------------------------------------------------- compass
 def draw_compass(r):
+    """North arrow or compass rose in the top-right corner of the map (north is always up)."""
     st = r.st
     kind = st["compass.style"]
     if kind == "none":
@@ -60,6 +61,7 @@ def draw_compass(r):
     c.drawCircle(cx, cy, R * 0.36, stroke(col, 0.5 * u))
 
     def point(angle_deg, length, width, dark_first=True):
+        """One star point as two triangles, one dark and one light: the engraved 3D look."""
         a = math.radians(angle_deg)
         tipx, tipy = cx + math.sin(a) * length, cy - math.cos(a) * length
         la, ra = a - math.pi / 2, a + math.pi / 2
@@ -88,10 +90,12 @@ def draw_compass(r):
 
 
 # ----------------------------------------------------------------------------------------------- scale bar
+# Scale bar lengths in meters that read naturally.
 NICE_M = [5, 10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000, 10000, 20000, 25000, 50000, 100000]
 
 
 def scale_denominator(r, dpi: float = 300.0) -> float:
+    """Map scale 1:N if the image is printed at `dpi` (meters per pixel / meters per printed pixel)."""
     mpp = r.frame.meters_per_px
     return mpp * dpi / 0.0254
 
@@ -102,6 +106,7 @@ def draw_scalebar(r):
         return
     lay, u, c = r.lay, r.u, r.c
     mpp = r.frame.meters_per_px
+    # Aim for ~18 % of the map width, then pick the nearest nice length.
     target = lay.map_w * 0.18 * mpp
     meters = min(NICE_M, key=lambda m: abs(math.log(m / target)))
     px = meters / mpp
@@ -127,6 +132,7 @@ def draw_scalebar(r):
 
 # ----------------------------------------------------------------------------------------------- title
 def substitute(text: str, r) -> str:
+    """Fill the subtitle placeholders {coords}, {dms}, {date}, {scale}, {width}."""
     reg = r.region
     denom = scale_denominator(r)
     return (text.replace("{coords}", format_coord(reg.center_lat, reg.center_lon))
@@ -137,6 +143,7 @@ def substitute(text: str, r) -> str:
 
 
 def _round_scale(d: float) -> int:
+    """Round a scale denominator to two significant digits (1:12,500 rather than 1:12,483)."""
     if d <= 0:
         return 0
     mag = 10 ** max(0, int(math.log10(d)) - 1)
@@ -144,6 +151,7 @@ def _round_scale(d: float) -> int:
 
 
 def _spaced(c, text, font, cx, y, spacing, paint):
+    """Draw text centered at cx with extra letter spacing (one RSXform per glyph); returns its width."""
     glyphs = font.textToGlyphs(text)
     if len(glyphs) == 0:
         return 0.0
@@ -156,6 +164,7 @@ def _spaced(c, text, font, cx, y, spacing, paint):
 
 
 def _fit_font(family, size, text, max_w, spacing_em, bold=False, italic=False):
+    """Shrink the font in 10 % steps until the (letter-spaced) text fits `max_w`."""
     font = make_font(family, size, bold=bold, italic=italic)
     for _ in range(12):
         glyphs = font.textToGlyphs(text)
@@ -168,6 +177,7 @@ def _fit_font(family, size, text, max_w, spacing_em, bold=False, italic=False):
 
 
 def draw_title(r):
+    """Title treatments: band below the map, gradient overlay, cartouche or technical title block."""
     st = r.st
     pos = st["title.position"]
     if pos == "none":
@@ -200,6 +210,7 @@ def draw_title(r):
         h = lay.map_h * 0.24
         top = lay.map_y + lay.map_h - h
         bc = parse_color(st["title.band_color"])
+        # Fade the bottom of the map into the band color so the title sits on a calm background.
         shader = skia.GradientShader.MakeLinear(
             [skia.Point(0, top), skia.Point(0, lay.map_y + lay.map_h)],
             [skia.Color4f(bc[0], bc[1], bc[2], 0).toColor(), skia.Color4f(bc[0], bc[1], bc[2], 0.92).toColor()])
@@ -219,6 +230,7 @@ def draw_title(r):
 
 
 def _cartouche(r, text, sub, fam, size, ls, col):
+    """Antique cartouche: double-ruled box with corner ornaments in the bottom-right corner."""
     lay, u, c = r.lay, r.u, r.c
     st = r.st
     max_w = lay.map_w * 0.38
@@ -252,6 +264,7 @@ def _cartouche(r, text, sub, fam, size, ls, col):
 
 
 def _title_block(r, text, sub, fam, size, col):
+    """Engineering-drawing title block: name, coordinates, scale at 300 dpi, width and date."""
     lay, u, c = r.lay, r.u, r.c
     st = r.st
     bw = lay.map_w * 0.36
@@ -292,6 +305,7 @@ def _title_block(r, text, sub, fam, size, col):
 
 
 def draw_attribution(r):
+    """'© OpenStreetMap contributors': required by the ODbL license when maps are shared."""
     if not r.st["attribution"]:
         return
     lay, u, c = r.lay, r.u, r.c
@@ -312,10 +326,12 @@ def draw_attribution(r):
 
 
 def draw_overlays(r):
+    """Frame, compass, scale bar, title and attribution (called after the map clip is restored)."""
     draw_frame(r)
     c = r.c
     lay = r.lay
     c.save()
+    # Compass and scale bar must stay inside the map, unlike frames and titles.
     c.clipRect(skia.Rect.MakeXYWH(lay.map_x - 1, lay.map_y - 1, lay.map_w + 2, lay.map_h + 2))
     draw_compass(r)
     draw_scalebar(r)

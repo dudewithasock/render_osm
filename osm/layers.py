@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class LayerDef:
+    """One toggleable layer. `groups` are the fetch groups it needs (labels may need several)."""
     key: str
     label: str
     category: str
@@ -22,6 +23,8 @@ class LayerDef:
 
 CATEGORIES = ["Water", "Nature", "Land use", "Buildings", "Roads", "Rail", "Points", "Labels"]
 
+# Defaults favour a clean city map: low-value or very dense layers (farmland, land use, POIs,
+# trees) start disabled because they add download volume and visual noise.
 LAYERS: list[LayerDef] = [
     LayerDef("sea", "Sea & ocean", "Water", ("water",), "area", True, "Filled from natural=coastline"),
     LayerDef("water", "Lakes, rivers & ponds", "Water", ("water",), "area"),
@@ -67,8 +70,11 @@ GROUP_LABELS = {
     "pois": "Points of interest", "places": "Place names",
 }
 
+# Overpass regex for an exact match of any value: ^(a|b|c)$
 _RE = lambda vals: "^(" + "|".join(vals) + ")$"  # noqa: E731
 
+# OSM highway=* value -> road layer. *_link ramps join their parent class (classify_road strips
+# the suffix) so they get the same color and width. Pedestrian streets count as paths.
 HIGHWAY_CLASS = {
     "motorway": "roads_major", "trunk": "roads_major", "primary": "roads_major",
     "motorway_link": "roads_major", "trunk_link": "roads_major", "primary_link": "roads_major",
@@ -101,6 +107,8 @@ AREA_RULES: list[tuple[str, str, set[str] | None, str]] = [
     ("man_made", "pier", {"pier", "breakwater", "groyne"}, ""),
 ]
 
+# Old (waterway=riverbank) and current (natural=water + water=river) tagging both appear in the
+# data, so both are accepted.
 WATER_AREA_RULES = [
     ("natural", {"water"}), ("waterway", {"riverbank", "dock", "basin"}), ("landuse", {"reservoir", "basin"}),
 ]
@@ -126,6 +134,7 @@ def group_selectors(group: str) -> list[str]:
                 'way["natural"="coastline"]']
     if group == "areas":
         sels = []
+        # One regex selector per tag (instead of one per value) keeps the query short.
         by_tag: dict[str, set[str]] = {}
         for tag, _layer, vals, _c in AREA_RULES:
             by_tag.setdefault(tag, set()).update(vals or ())
@@ -133,6 +142,7 @@ def group_selectors(group: str) -> list[str]:
             sels.append(f'wr["{tag}"~"{_RE(sorted(vals))}"]')
         return sels
     if group == "buildings":
+        # "wr" = ways and relations; building multipolygons (courtyards) are relations.
         return ['wr["building"]']
     if group == "roads":
         return [f'way["highway"~"{_RE(sorted(HIGHWAY_CLASS))}"]',
@@ -157,6 +167,7 @@ ALL_GROUPS = list(GROUP_LABELS)
 
 
 def groups_for_layers(enabled: dict[str, bool]) -> list[str]:
+    """Fetch groups needed by the enabled layers, in download order (cheap groups first)."""
     out: list[str] = []
     for l in LAYERS:
         if enabled.get(l.key, l.default):
@@ -178,6 +189,7 @@ AREA_TRUE = {"yes", "true", "1"}
 
 
 def classify_area(tags: dict) -> tuple[str, str] | None:
+    """First matching AREA_RULES entry wins, so rule order resolves elements with several tags."""
     for tag, layer, vals, cls in AREA_RULES:
         v = tags.get(tag)
         if v is not None and (vals is None or v in vals):
@@ -186,6 +198,9 @@ def classify_area(tags: dict) -> tuple[str, str] | None:
 
 
 def classify_water(tags: dict, closed: bool, is_rel: bool) -> tuple[str, str] | None:
+    """Coastlines, water areas (closed ways or relations) and waterway lines.
+
+    Unclosed natural=water ways are fragments of relations and are skipped."""
     if tags.get("natural") == "coastline":
         return "coastline", "coastline"
     if closed or is_rel:
@@ -200,6 +215,7 @@ def classify_water(tags: dict, closed: bool, is_rel: bool) -> tuple[str, str] | 
 
 
 def classify_road(tags: dict, closed: bool, is_rel: bool) -> tuple[str, str] | None:
+    """Road layer and class. Closed highway=pedestrian ways with area=yes are squares (areas)."""
     hw = tags.get("highway")
     if hw is None:
         return None
@@ -220,6 +236,7 @@ def classify_rail(tags: dict) -> tuple[str, str] | None:
 
 
 def classify_point(group: str, tags: dict) -> tuple[str, str] | None:
+    """Classify a node of a point group; the group's Overpass selector already filtered the tags."""
     if group == "trees":
         return "trees", "tree"
     if group == "traffic":
@@ -253,6 +270,10 @@ _TRAFFIC = {"traffic_signals", "stop", "give_way", "crossing", "mini_roundabout"
 
 
 def matches_group(group: str, el: dict) -> bool:
+    """True if `el` would have been returned by the group's Overpass selectors.
+
+    Used to split one combined download (and PBF extracts) into per-group cache files. Must be
+    kept in sync with group_selectors(); a mismatch would only drop elements the parser ignores."""
     t = el.get("type")
     tags = el.get("tags") or {}
     if group in ("trees", "traffic", "transit", "pois"):

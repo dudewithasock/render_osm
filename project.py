@@ -21,8 +21,9 @@ from render import style as S
 PROJECT_FILE = "project.json"
 RENDER_FILE = "render.png"
 THUMB_FILE = "thumb.jpg"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 1  # written into project.json; bump on incompatible changes
 
+# Pixel sizes for common screens and print formats (pixels = inches × dpi).
 SIZE_PRESETS: list[tuple[str, int, int, int]] = [
     # label, width px, height px, dpi
     ("Screen 1920 × 1080", 1920, 1080, 96),
@@ -41,6 +42,7 @@ SIZE_PRESETS: list[tuple[str, int, int, int]] = [
 
 @dataclass
 class Output:
+    """Final image size in pixels plus the DPI written into exported files."""
     width: int = 3000
     height: int = 2250
     dpi: int = 300
@@ -59,6 +61,7 @@ class Output:
 
 @dataclass
 class Project:
+    """Everything needed to re-render a map: region, layer filter, style and output size."""
     name: str = "Untitled map"
     region: Region = field(default_factory=Region)
     layers: dict = field(default_factory=default_layers)
@@ -75,6 +78,8 @@ class Project:
             "region": self.region.to_dict(), "layers": dict(self.layers),
             "style_name": self.style_name,
             # store only differences from the schema defaults: compact and forward compatible
+            # Only differences from the schema defaults: compact files, and parameters added in later
+            # versions get their defaults when old projects are loaded.
             "style": {k: v for k, v in self.style.items() if S.DEFAULTS.get(k) != v},
             "output": self.output.to_dict(),
         }
@@ -85,6 +90,7 @@ class Project:
         p.name = d.get("name", p.name)
         p.region = Region.from_dict(d.get("region", {}))
         lay = default_layers()
+        # Start from defaults so layers added after the project was saved get sensible values.
         lay.update({k: bool(v) for k, v in d.get("layers", {}).items() if k in lay})
         p.layers = lay
         p.style_name = d.get("style_name", "Custom")
@@ -94,6 +100,7 @@ class Project:
         return p
 
     def copy(self) -> "Project":
+        """Deep copy via the JSON round trip (the same path as saving and loading)."""
         q = Project.from_dict(json.loads(json.dumps(self.to_dict())))
         q.path = self.path
         return q
@@ -104,6 +111,7 @@ def _now() -> str:
 
 
 def slugify(name: str) -> str:
+    """Folder-safe version of a project name (keeps letters incl. umlauts, digits, - and _)."""
     s = re.sub(r"[^\w\- ]+", "", name, flags=re.UNICODE).strip().replace(" ", "_")
     return s[:60] or "map"
 
@@ -115,6 +123,7 @@ def save_project(project: Project, projects_dir: Path, image: np.ndarray | None 
         base = Path(projects_dir) / slugify(project.name)
         folder = base
         i = 2
+        # Never overwrite a different project with the same name: append _2, _3, ...
         while folder.exists() and (folder / PROJECT_FILE).exists() and str(folder) != project.path:
             folder = base.with_name(f"{base.name}_{i}")
             i += 1
@@ -126,6 +135,7 @@ def save_project(project: Project, projects_dir: Path, image: np.ndarray | None 
         rgb = cv2.cvtColor(image, cv2.COLOR_RGBA2BGR)
         cv2.imwrite(str(folder / RENDER_FILE), rgb, [cv2.IMWRITE_PNG_COMPRESSION, 3])
         h, w = rgb.shape[:2]
+        # The gallery only needs small thumbnails; loading the full render for each card would be slow.
         k = 360 / max(h, w)
         thumb = cv2.resize(rgb, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA)
         cv2.imwrite(str(folder / THUMB_FILE), thumb, [cv2.IMWRITE_JPEG_QUALITY, 88])
@@ -147,6 +157,7 @@ def load_project(path: Path) -> tuple[Project, Path | None]:
 
 @dataclass
 class ProjectInfo:
+    """Gallery entry: read from project.json without loading the render."""
     name: str
     folder: Path
     thumb: Path | None
@@ -155,6 +166,7 @@ class ProjectInfo:
 
 
 def list_projects(projects_dir: Path) -> list[ProjectInfo]:
+    """Projects found in `projects_dir`, newest first. Any folder with a project.json counts."""
     out = []
     try:
         entries = list(Path(projects_dir).iterdir())
@@ -176,11 +188,14 @@ def list_projects(projects_dir: Path) -> list[ProjectInfo]:
 
 
 def delete_project(folder: Path) -> None:
+    """Delete a project folder, but only if it really is a project (contains project.json)."""
     folder = Path(folder)
     if (folder / PROJECT_FILE).is_file():
         shutil.rmtree(folder)
 
 
+# (label, center lat, center lon, width km). The first entries lie inside the Regierungsbezirk
+# Köln extract used during development, so they work offline with that file.
 REGION_PRESETS: list[tuple[str, float, float, float]] = [
     ("Köln – Altstadt & Rhein", 50.9413, 6.9583, 3.0),
     ("Bonn – Zentrum", 50.7340, 7.1000, 2.5),

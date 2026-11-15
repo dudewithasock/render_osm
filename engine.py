@@ -21,10 +21,17 @@ import numpy as np
 
 # ============================================================================================= worker side
 def _worker_main(cmd_q, res_q, current_preview, export_cancel):  # pragma: no cover - runs in subprocess
+    """Engine process main loop. Never returns until a 'quit' command arrives.
+
+    Messages to the GUI (res_q): progress, stats (feature counts), done (image in shared memory),
+    cancelled, error."""
+    # Heavy imports happen here, in the child process; the GUI process never imports skia at
+    # start-up just for the engine.
     from geo import Region
     from osm import parse
     from render.renderer import RenderCancelled, Renderer
 
+    # LRU of parsed group files: a style change re-renders without touching the disk at all.
     parsed: OrderedDict[str, dict] = OrderedDict()
 
     def load(files: dict[str, str]):
@@ -42,6 +49,8 @@ def _worker_main(cmd_q, res_q, current_preview, export_cancel):  # pragma: no co
 
     while True:
         cmd = cmd_q.get()
+        # Drain everything queued while the previous job ran. Exports always run, but of several queued
+        # previews only the newest matters (e.g. while a slider is being dragged).
         pending = [cmd]
         while True:
             try:
@@ -58,6 +67,7 @@ def _worker_main(cmd_q, res_q, current_preview, export_cancel):  # pragma: no co
             is_export = c["type"] == "export"
             last = [0.0, ""]
 
+            # Throttled: only report changes of >= 2 % or a new stage, to keep the queue small.
             def progress(frac, msg, job=job):
                 if frac - last[0] >= 0.02 or msg != last[1] or frac >= 1.0:
                     last[0], last[1] = frac, msg
@@ -69,6 +79,7 @@ def _worker_main(cmd_q, res_q, current_preview, export_cancel):  # pragma: no co
                 def cancelled():
                     return export_cancel.value == 1
             else:
+                # A preview is obsolete as soon as the GUI has requested a newer one.
                 def cancelled(job=job):
                     return current_preview.value != job
             try:
@@ -87,6 +98,8 @@ def _worker_main(cmd_q, res_q, current_preview, export_cancel):  # pragma: no co
                     progress(0.97, "Saving file")
                     _save_image(img, c["out_path"], c.get("dpi", 300))
                     info["saved"] = c["out_path"]
+                # Hand the image over through shared memory: only its name goes through the queue, so a
+                # 27 MB image is not pickled through a pipe. track=False: the GUI side unlinks the segment.
                 shm = shared_memory.SharedMemory(create=True, size=img.nbytes, track=False)
                 np.ndarray(img.shape, np.uint8, shm.buf)[:] = img
                 res_q.put({"type": "done", "job": job, "kind": c["type"], "shm": shm.name,
@@ -100,6 +113,7 @@ def _worker_main(cmd_q, res_q, current_preview, export_cancel):  # pragma: no co
 
 
 def _save_image(img: np.ndarray, path: str, dpi: int):
+    """Write an export with Pillow, which (unlike OpenCV) stores the DPI in the file."""
     from PIL import Image
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -114,10 +128,14 @@ def _save_image(img: np.ndarray, path: str, dpi: int):
 
 # ============================================================================================= client side
 class EngineClient:
+    """GUI-side handle of the engine process: sends commands, collects results as events."""
     def __init__(self):
+        # spawn (not fork): a clean interpreter without the GUI's OpenGL/GLFW state, which is not
+        # fork-safe; it is also the only default on macOS.
         ctx = mp.get_context("spawn")
         self.cmd_q = ctx.Queue()
         self.res_q = ctx.Queue()
+        # Shared integers, read by the worker at every progress step (no locking needed for one writer).
         self.current_preview = ctx.Value("q", 0, lock=False)
         self.export_cancel = ctx.Value("i", 0, lock=False)
         self.proc = ctx.Process(target=_worker_main, name="render-engine",
@@ -136,6 +154,7 @@ class EngineClient:
     def render(self, files: dict[str, str], region: dict, W: int, H: int, style: dict, layers: dict,
                scale: float = 1.0) -> int:
         job = self._new_job()
+        # Setting this first makes a running older preview cancel itself at its next progress step.
         self.current_preview.value = job
         self.cmd_q.put({"type": "render", "job": job, "files": files, "region": region, "W": W, "H": H,
                         "style": style, "layers": layers, "scale": scale})
@@ -154,6 +173,7 @@ class EngineClient:
         self.export_cancel.value = 1
 
     def poll(self) -> list[dict]:
+        """All events received since the last call (non-blocking, called once per GUI frame)."""
         out = []
         while True:
             try:
@@ -162,6 +182,7 @@ class EngineClient:
                 return out
 
     def _listen(self):
+        """Listener thread: blocks on the result queue so the GUI thread never waits on a pipe."""
         while self._alive:
             try:
                 msg = self.res_q.get(timeout=0.5)
@@ -175,6 +196,7 @@ class EngineClient:
             if msg.get("type") == "done":
                 try:
                     shm = shared_memory.SharedMemory(name=msg["shm"], track=False)
+                    # Copy out, then unlink: the segment would otherwise outlive both processes.
                     arr = np.ndarray(msg["shape"], np.uint8, shm.buf).copy()
                     shm.close()
                     shm.unlink()

@@ -10,6 +10,7 @@ from .common import ACCENT, em, help_marker
 
 
 class OutputPanel:
+    """Output size (presets or custom), DPI, preview quality, render and export controls."""
     def __init__(self, app):
         self.app = app
 
@@ -17,6 +18,7 @@ class OutputPanel:
         app = self.app
         o = app.project.output
         imgui.separator_text(f"{fa.ICON_FA_IMAGE} Image size")
+        # Show the matching preset name, or 'Custom' once the user edits the numbers.
         cur = next((lab for lab, w, h, d in SIZE_PRESETS if (w, h, d) == (o.width, o.height, o.dpi)), "Custom")
         imgui.set_next_item_width(-1)
         if imgui.begin_combo("##size", cur, imgui.ComboFlags_.height_large):
@@ -49,6 +51,7 @@ class OutputPanel:
             o.dpi = max(30, min(1200, d))
         imgui.same_line()
         imgui.text_disabled(f"= {o.width / o.dpi * 2.54:.1f} × {o.height / o.dpi * 2.54:.1f} cm")
+        # Effects allocate several full-size float images; warn before a render runs out of memory.
         mp = o.width * o.height / 1e6
         if mp > 40:
             imgui.text_colored(ACCENT, f"{fa.ICON_FA_TRIANGLE_EXCLAMATION} {mp:.0f} MP: full renders need lots of RAM")

@@ -22,10 +22,12 @@ from .layers import group_selectors
 
 
 class FetchCancelled(Exception):
+    """Raised when the user cancels; partial files are removed."""
     pass
 
 
 class FetchError(Exception):
+    """All endpoints and retries failed; the message is shown in the GUI."""
     pass
 
 
@@ -44,11 +46,16 @@ def build_query(groups: str | list[str], bbox, timeout: int = 120) -> str:
     for g in groups:
         sels += [f"{x}{b};" for x in group_selectors(g)]
     sel = "\n  ".join(sels)
+    # One union of all selectors stored in set .a, then printed per element type:
+    # nodes with tags, ways as tags + inline geometry (no node id lists: smaller response), and
+    # relations with full member geometry (needed to assemble multipolygons). `qt` = quadtile order,
+    # which is the fastest output order for the server.
     return (f"[out:json][timeout:{timeout}];\n(\n  {sel}\n)->.a;\n"
             "node.a; out qt;\nway.a; out tags geom qt;\nrel.a; out geom qt;\n")
 
 
 def _fmt(v: float) -> str:
+    """4 decimals (~11 m) are enough to make cache file names unique for snapped bboxes."""
     return f"{v:.4f}"
 
 
@@ -72,9 +79,11 @@ def find_cached(group: str, bbox, max_area_ratio: float = 40.0) -> Path | None:
             vals = tuple(float(v) for v in name[len(prefix):-5].split("_"))
         except ValueError:
             continue
+        # The bbox is encoded in the file name, so lookups need no index file.
         if len(vals) != 4 or not bbox_contains(vals, bbox):
             continue
         a = bbox_area(vals)
+        # Skip much larger files: parsing them for a tiny region would cost more than it saves.
         if want > 0 and a / want > max_area_ratio:
             continue
         if best_area is None or a < best_area:
@@ -98,9 +107,11 @@ def fetch(query: str, target: Path, endpoint: str | None = None,
             attempt += 1
             if cancel is not None and cancel.is_set():
                 raise FetchCancelled()
+            # Stream into a temporary file and rename at the end, so a cache file is never half-written.
             tmp = target.with_suffix(f".part{threading.get_ident()}")
             try:
                 say(f"Waiting for {host}…")
+                # timeout=(connect, read): the read timeout must exceed the server-side query time.
                 with requests.post(ep, data={"data": query}, stream=True, timeout=(15, 300),
                                    headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"}) as r:
                     if r.status_code in (429, 502, 503, 504):  # busy: back off and retry
@@ -125,6 +136,7 @@ def fetch(query: str, target: Path, endpoint: str | None = None,
                             total += len(chunk)
                             if progress:
                                 progress(total)
+                # Tiny responses are usually HTML error pages served with HTTP 200.
                 head = tmp.read_bytes()[:4096] if total < 4096 else b""
                 if total < 4096 and b'"elements"' not in head:
                     last_err = f"{host}: unexpected response"
@@ -158,10 +170,12 @@ def download_groups(groups: list[str], bbox, endpoint: str | None = None, progre
     """Download several groups with ONE Overpass request and split the result into per-group cache files."""
     if len(groups) == 1:
         return {groups[0]: download(groups[0], bbox, endpoint, progress, status, cancel)}
+    # One request means one wait in the server queue instead of one per group.
     combined = OVERPASS_CACHE_DIR / f"combined__{'_'.join(_fmt(v) for v in bbox)}.json"
     fetch(build_query(groups, bbox), combined, endpoint, progress, status, cancel)
     if status:
         status("Splitting download into layers")
+    # Imported lazily to keep module import light (parse pulls in numpy).
     from .layers import matches_group
     from .parse import load_json
     data = load_json(combined)
@@ -191,6 +205,7 @@ def _has_remark_error(path: Path) -> bool:
 
 
 def _sleep(sec: float, cancel: threading.Event | None):
+    """Sleep in small steps so a cancel takes effect quickly."""
     end = time.time() + sec
     while time.time() < end:
         if cancel is not None and cancel.is_set():
