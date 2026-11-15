@@ -1,7 +1,7 @@
 """Interactive region picker on top of slippy-map tiles.
 
-  two-finger scroll ........... pan            Cmd/Ctrl + scroll ... zoom
-  drag on the map ............. pan            drag the rectangle .. move the region
+  two-finger scroll / wheel ... zoom          drag on the map ..... pan
+  drag the rectangle .......... move region   (setting "Scrolling zooms" off: scroll pans)
   drag a corner handle ........ resize         Shift/right drag .... draw a new region
   double-click ................ center the region here
 """
@@ -55,6 +55,7 @@ class RegionPicker:
         self._origin = ImVec2(0, 0)
         self._size = ImVec2(1, 1)
         self.hover_lonlat: tuple[float, float] | None = None
+        self.last_frame = -1  # ImGui frame in which the picker was last drawn (-1: never)
         self._needs_frame = True
 
     # ------------------------------------------------------------------------------ transforms
@@ -91,6 +92,14 @@ class RegionPicker:
         self.z = self.target_z = max(2.0, min(18.5, math.log2(1.0 / (span * 256.0 * 1.8))))
 
     # ------------------------------------------------------------------------------ region rect
+    def visible_bbox(self) -> tuple[float, float, float, float]:
+        """(south, west, north, east) of the map area visible in the picker."""
+        x0, y0 = self.s2w(self._origin)
+        x1, y1 = self.s2w(ImVec2(self._origin.x + self._size.x, self._origin.y + self._size.y))
+        lon_w, lat_n = world_to_lonlat(x0, max(0.0, y0))
+        lon_e, lat_s = world_to_lonlat(x1, min(1.0, y1))
+        return lat_s, lon_w, lat_n, lon_e
+
     def region_rect(self) -> tuple[ImVec2, ImVec2]:
         r = self.app.project.region
         s, w, n, e = r.bbox(self.app.map_aspect())
@@ -125,8 +134,8 @@ class RegionPicker:
         imgui.text_disabled("(?)")
         if imgui.is_item_hovered():
             imgui.set_tooltip(
-                "Two-finger scroll: pan    Cmd/Ctrl + scroll: zoom\n"
-                "Drag map: pan    Drag rectangle: move region    Drag corner: resize\n"
+                "Two-finger scroll: zoom    Drag map: pan\n"
+                "Drag rectangle: move region    Drag corner: resize\n"
                 "Shift-drag or right-drag: draw a new region    Double-click: center region here")
         r = self.app.project.region
         asp = self.app.map_aspect()
@@ -141,6 +150,7 @@ class RegionPicker:
             return
         self._origin = imgui.get_cursor_screen_pos()
         self._size = avail
+        self.last_frame = imgui.get_frame_count()
         if self._needs_frame:
             self._needs_frame = False
             self._do_frame()
@@ -252,8 +262,10 @@ class RegionPicker:
         if hovered:
             wy, wx = io.mouse_wheel, io.mouse_wheel_h
             if wy or wx:
-                if io.key_ctrl or io.key_super or self.app.settings.wheel_zooms:
-                    self.zoom_at(mouse, (wy if wy else wx) * 0.25 * self.app.settings.zoom_speed)
+                if self.app.settings.scroll_zooms or io.key_ctrl or io.key_super:
+                    # 0.2 zoom levels per scroll step = ×1.15, the same feel as the map view
+                    if wy:
+                        self.zoom_at(mouse, wy * 0.2 * self.app.settings.zoom_speed)
                 else:
                     s = self.scale()
                     step = 42.0 * self.app.settings.pan_speed

@@ -82,8 +82,9 @@ class AppSettings:
     projects_dir: str = str(DEFAULT_PROJECTS_DIR)
     overpass_url: str = OVERPASS_ENDPOINTS[0]
     tile_server: str = "OpenStreetMap"
-    # Trackpad friendly default: two-finger scroll pans, Cmd/Ctrl + scroll zooms.
-    wheel_zooms: bool = False
+    # Two-finger scroll / mouse wheel zooms and dragging pans. Off: scrolling pans and Cmd/Ctrl + scroll
+    # zooms. (Renamed from `wheel_zooms`, whose old default was off, so existing settings get the new one.)
+    scroll_zooms: bool = True
     zoom_speed: float = 1.0
     pan_speed: float = 1.0
     auto_render: bool = True

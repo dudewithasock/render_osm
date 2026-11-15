@@ -695,11 +695,15 @@ builds the window around it. Hello ImGui calls these callbacks every frame:
   5. global shortcuts (R, Shift+R, Cmd+S/O/E).
 * `show_menus`, `show_status`, and one `gui_function` per dockable window (only visible ones are called).
 
-**Auto-render** compares **signatures**: SHA-1 over region, layers, style, output size, preview scale
-and the data version. A change resets a 0.3 s debounce timer; when the signature is stable, differs from
-the last rendered one and has not been requested yet, `request_render()` collects the cached files,
-asks the DataManager for missing groups and sends a render command. Renders start with whatever groups
-are already cached, and a new data version re-renders when downloads finish.
+**Auto-render** compares a **content signature**: SHA-1 over region, layers, style, output size and
+the data version, deliberately *without* the render scale. The app remembers `(signature, scale)` of the
+image on screen and of the last request. A change resets a 0.3 s debounce timer; once the signature is
+stable, a preview is requested unless the image on screen already shows this content at preview quality
+**or better**, or such a render was already requested. A full-resolution render therefore stays on screen
+(it counts as an up-to-date preview). Earlier, the scale was part of the signature, and auto-render
+replaced every full render with a new preview. `request_render()` collects the cached files, asks the
+DataManager for missing groups and sends a render command. Renders start with whatever groups are
+already cached, and a new data version re-renders when downloads finish.
 
 **Docking layout:** `_layout()` defines four splits of the main dock space (bottom 20 %, left 21 %,
 right 25 %, left-bottom 42 %) and the dockable windows: Region and Layers (left, tabbed), Output
@@ -725,9 +729,11 @@ returns to the code-defined layout.
   The zoom animates in log space, `z ← exp(log z + (log target − log z)(1 − e^(−16 dt)))`, which feels
   equally fast at every magnification.
 * **Input** on an invisible button covering the visible area (so scrollbars stay usable):
-  * two-finger scroll: `io.mouse_wheel` and `io.mouse_wheel_h` pan by 42 pt per unit (× pan speed)
-  * Cmd/Ctrl + scroll (or the *wheel zooms* setting): zoom by 1.18^units
-  * drag with the left or middle button: pan
+  * two-finger scroll / mouse wheel: zoom by 1.15^units of `io.mouse_wheel` (× zoom speed); only the
+    vertical component zooms. Trackpads deliver many small fractional units (GLFW: 1/10 per pixel).
+  * drag (one finger on the trackpad, left or middle button): pan
+  * with *Render → Scrolling zooms* off: `mouse_wheel`/`mouse_wheel_h` pan by 42 pt per unit (× pan
+    speed) and Cmd/Ctrl + scroll zooms
   * double-click: × 2; with Alt: ÷ 2
   * keys: F/0 fit, 1 actual pixels, +/− zoom, arrows pan
 * **Rendering quality:** the texture has mipmaps (`GL_LINEAR_MIPMAP_LINEAR`) for clean zoom-out; it
@@ -757,9 +763,14 @@ returns to the code-defined layout.
   * drag a corner: resize it (the opposite corner stays fixed, the aspect is locked)
   * Shift-drag or right-drag: draw a new rectangle
   * double-click: re-center the region
-  * otherwise drag or scroll to pan, Cmd/Ctrl + scroll to zoom
+  * otherwise drag to pan; scroll zooms (0.2 levels per unit, the same ×1.15 as the map view)
 
   Region width in km is derived from the world-space width: `Δx × 2πR × cos(lat)`.
+* **Use current view** (Region panel, `App.region_from_view()`): takes the area visible in the picker,
+  or, if the Map tab was drawn more recently, the visible part of the rendered map (clipped to the map
+  area and unprojected with the `MapFrame` of the image on screen). Both views record the ImGui frame
+  in which they were last drawn, which tells which center tab is showing. The new region is centered
+  in Mercator space and is the largest rectangle with the output's aspect ratio that fits the view.
 
 ### 8.4 Panels, dialogs and textures
 
@@ -923,8 +934,8 @@ Good next steps are pytest tests for `parse.assemble_rings`, `pathutil.path_from
 
 * **Sea fill untested on real data:** the available PBF has no coastline and Overpass was unavailable.
   Test with a coastal Geofabrik extract (e.g. a Dutch or Italian province).
-* **No pinch-to-zoom:** GLFW does not deliver macOS magnify gestures. Cmd/Ctrl + two-finger scroll is
-  the zoom gesture.
+* **No pinch-to-zoom:** GLFW does not deliver macOS magnify gestures. Two-finger scrolling is the
+  zoom gesture instead.
 * **Overpass reliability** is outside our control; the app degrades gracefully, but large areas need PBFs.
 * **Cancellation granularity:** a superseded render stops only at the next stage boundary (up to
   ~0.5 s of wasted work).

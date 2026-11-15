@@ -73,9 +73,9 @@ class RegionPanel:
             r.center_lon = (lon + 180.0) % 360.0 - 180.0
             changed = True
         imgui.set_next_item_width(-em(5))
+        # Logarithmic: equal control from a 200 m close-up to a 60 km overview.
         c, w = imgui.slider_float("Width km", r.width_km, 0.2, 60.0, "%.2f km",
                                   imgui.SliderFlags_.logarithmic)
-                                  # Logarithmic: equal control from a 200 m close-up to a 60 km overview.
         if c:
             r.width_km = max(0.1, w)
             changed = True
@@ -85,8 +85,17 @@ class RegionPanel:
         if area > 60:
             imgui.text_colored(ACCENT, f"{fa.ICON_FA_TRIANGLE_EXCLAMATION} Large area: downloads can be slow;")
             imgui.text_colored(ACCENT, "   consider disabling buildings and points.")
-        if imgui.button(f"{fa.ICON_FA_MAP} Show in region picker"):
+        if imgui.button(f"{fa.ICON_FA_MAP} Show in picker"):
             app.show_picker()
+        if imgui.is_item_hovered():
+            imgui.set_tooltip("Show the region in the Region Picker tab")
+        imgui.same_line()
+        if imgui.button(f"{fa.ICON_FA_CROP_SIMPLE} Use current view"):
+            app.region_from_view()
+        if imgui.is_item_hovered():
+            imgui.set_tooltip("Set the region to the area visible in the Region Picker, or in the Map view\n"
+                              "when it shows a (zoomed) render. The region keeps the output's aspect\n"
+                              "ratio and is the largest one that fits inside the visible area.")
         if changed:
             app.on_region_changed()
 

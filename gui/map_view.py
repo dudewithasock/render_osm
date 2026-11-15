@@ -1,9 +1,9 @@
 """The render view: a scrollable, zoomable canvas showing the rendered map.
 
 Navigation (trackpad friendly):
-  two-finger scroll / mouse wheel ... pan            (setting: wheel zooms instead)
-  Cmd/Ctrl + scroll ................. zoom at cursor (smoothly animated)
-  drag (left or middle button) ...... pan
+  two-finger scroll / mouse wheel ... zoom at cursor (smoothly animated)
+  drag (one finger, left or middle) . pan
+  (setting "Scrolling zooms" off: scrolling pans and Cmd/Ctrl + scroll zooms)
   double-click / Alt+double-click ... zoom in / out
   F or 0 = fit, 1 = 100 %, + / - = zoom, arrow keys = pan, scroll bars as usual
 
@@ -42,6 +42,8 @@ class MapView:
         self._win_pos = ImVec2(0, 0)
         self._avail = ImVec2(1, 1)
         self.hover_doc: tuple[float, float] | None = None
+        self.last_frame = -1         # ImGui frame in which the view was last drawn (-1: never)
+        self._vis = ImVec2(1, 1)     # visible canvas size (points), without scrollbars
         self.pad = 28.0  # margin around the image (points) so its edges and drop shadow stay visible
 
     # ---------------------------------------------------------------------------------- image
@@ -147,6 +149,7 @@ class MapView:
         if avail.x < 20 or avail.y < 20:
             return
         self._avail = avail
+        self.last_frame = imgui.get_frame_count()
         if self._fit_pending and self.doc_w > 0:
             self._fit_pending = False
             z = self._fit_zoom()
@@ -206,6 +209,7 @@ class MapView:
         sb = imgui.get_style().scrollbar_size
         vis_w = wsize.x - (sb if ch > wsize.y else 0)
         vis_h = wsize.y - (sb if cw > wsize.x else 0)
+        self._vis = ImVec2(vis_w, vis_h)
         imgui.set_cursor_pos(ImVec2(self.scroll[0], self.scroll[1]))
         # An invisible button captures clicks and drags without stealing them from the scrollbars.
         imgui.invisible_button("##map_input", ImVec2(max(1, vis_w), max(1, vis_h)),
@@ -235,16 +239,31 @@ class MapView:
             hud(dl, wp, ImVec2(vis_w, vis_h))
         imgui.end_child()
 
+    def visible_doc_rect(self) -> tuple[float, float, float, float] | None:
+        """The part of the document (output image pixels) currently visible, clipped to the image."""
+        if self.doc_w <= 0 or self.last_frame < 0:
+            return None
+        z = self.zoom
+        offx, offy = self._offsets(z)
+        # inverse of the drawing transform: screen = window_pos + offset - scroll + doc * z
+        x0, y0 = (self.scroll[0] - offx) / z, (self.scroll[1] - offy) / z
+        x1, y1 = x0 + self._vis.x / z, y0 + self._vis.y / z
+        return max(0.0, x0), max(0.0, y0), min(float(self.doc_w), x1), min(float(self.doc_h), y1)
+
     def _handle_wheel(self, io, mouse):
-        """Trackpad-first: two-finger scrolling (vertical + horizontal) pans, Cmd/Ctrl + scroll zooms."""
+        """Two-finger scrolling / the mouse wheel zooms at the cursor; dragging pans (see gui()).
+
+        Only the vertical scroll component zooms, so a sideways swipe does nothing. Trackpads deliver
+        many small fractional steps (GLFW reports 1/10 of a 'line' per pixel), mouse wheels whole
+        steps; 1.15 per step works for both, and "Zoom speed" scales it."""
         wy, wx = io.mouse_wheel, io.mouse_wheel_h
         if wy == 0 and wx == 0:
             return
         # On macOS ImGui maps Cmd to Ctrl; accept both so Ctrl+scroll also works.
         zoom_mod = io.key_ctrl or io.key_super
-        if zoom_mod or self.settings.wheel_zooms:
-            amount = wy if wy != 0 else wx
-            self.zoom_by(math.pow(1.18, amount * self.settings.zoom_speed), mouse)
+        if self.settings.scroll_zooms or zoom_mod:
+            if wy != 0:
+                self.zoom_by(math.pow(1.15, wy * self.settings.zoom_speed), mouse)
         else:
             step = 42.0 * self.settings.pan_speed
             self._pan(-wx * step, -wy * step)

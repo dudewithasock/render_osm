@@ -36,11 +36,13 @@ class WindowMixin:
         imgui.same_line()
         imgui.text_disabled("|")
         imgui.same_line()
-        if imgui.button(f"{fa.ICON_FA_PLAY} Render"):
+        if imgui.button(f"{fa.ICON_FA_PLAY} Preview"):
             self.request_render(force=True)
+        imgui.set_item_tooltip("Render at preview quality (R)")
         imgui.same_line()
-        if imgui.button(f"{fa.ICON_FA_IMAGE} Full"):
+        if imgui.button(f"{fa.ICON_FA_IMAGE} Full Render"):
             self.request_render(full=True, force=True)
+        imgui.set_item_tooltip("Render at the full output size (Shift+R)")
         imgui.same_line()
         if imgui.button(f"{fa.ICON_FA_FLOPPY_DISK} Export…"):
             self.export_dialog()
@@ -64,9 +66,9 @@ class WindowMixin:
     def _hud(self, dl, origin, size):
         """Overlay drawn on top of the map view: progress plate and the 'settings changed' badge."""
         col = imgui.get_color_u32
-        sig_now = self.signature(self.image_scale if self.image is not None else self.settings.preview_scale)
-        outdated = self.image is not None and sig_now != self.rendered_sig and not self.settings.auto_render
-        busy = self.job is not None or self.data.status.busy or self._waiting_data
+        outdated = (self.image is not None and self.rendered[0] != self.content_signature()
+                    and not self.settings.auto_render)
+        busy = self.job is not None or self.data.status.busy
         if busy:
             if self.data.status.busy:
                 msg = self.data.status.message
@@ -161,8 +163,8 @@ class WindowMixin:
             if imgui.menu_item("Actual pixels (100 %)", "1", False)[0]:
                 self.view.actual_size()
             imgui.separator()
-            _, self.settings.wheel_zooms = imgui.menu_item("Mouse wheel zooms (instead of panning)", "",
-                                                           self.settings.wheel_zooms)
+            _, self.settings.scroll_zooms = imgui.menu_item("Scrolling zooms (off: scrolling pans)", "",
+                                                            self.settings.scroll_zooms)
             imgui.set_next_item_width(em(8))
             _, self.settings.zoom_speed = imgui.slider_float("Zoom speed", self.settings.zoom_speed, 0.2, 3.0)
             imgui.set_next_item_width(em(8))
@@ -210,8 +212,9 @@ class WindowMixin:
         if imgui.begin_popup("Controls"):
             imgui.text("Map view & region picker")
             imgui.separator()
-            for a, b in (("Two-finger scroll / wheel", "pan"), ("Cmd/Ctrl + scroll", "zoom at cursor"),
-                         ("Drag", "pan"), ("Double-click / Alt+double-click", "zoom in / out (map)"),
+            for a, b in (("Two-finger scroll / wheel", "zoom at cursor"),
+                         ("Drag (one finger, left or middle button)", "pan"),
+                         ("Double-click / Alt+double-click", "zoom in / out (map)"),
                          ("F or 0  /  1", "fit  /  actual pixels"), ("+ / -", "zoom"), ("Arrow keys", "pan"),
                          ("R  /  Shift+R", "render preview / full resolution"),
                          ("Cmd+S / Cmd+O / Cmd+E", "save / open / export"),
@@ -219,7 +222,7 @@ class WindowMixin:
                          ("Picker: Shift-drag / right-drag", "draw new region"),
                          ("Picker: double-click", "center region here")):
                 imgui.text(a)
-                imgui.same_line(em(17))
+                imgui.same_line(em(19))
                 imgui.text_disabled(b)
             imgui.end_popup()
         if self._show_about:
@@ -246,9 +249,9 @@ class WindowMixin:
         # OpenGL 3, because textures are created with PyOpenGL (gui/texture.py).
         rp.renderer_backend_type = hello_imgui.RendererBackendType.open_gl3
         rp.callbacks.default_icon_font = hello_imgui.DefaultIconFont.font_awesome6
+        # One dock space filling the window; all panels are DockableWindows inside it.
         rp.imgui_window_params.default_imgui_window_type = (
             hello_imgui.DefaultImGuiWindowType.provide_full_screen_dock_space)
-            # One dock space filling the window; all panels are DockableWindows inside it.
         rp.imgui_window_params.enable_viewports = False  # multi-viewports (windows dragged out of the app) stay off
         rp.imgui_window_params.show_menu_bar = True
         rp.imgui_window_params.show_menu_app = False

@@ -70,11 +70,13 @@ class OutputPanel:
                     "proportionally, so the look is the same). Export always renders at 100 %.")
         _, st.auto_render = imgui.checkbox("Re-render automatically on changes", st.auto_render)
         bw = (imgui.get_content_region_avail().x - imgui.get_style().item_spacing.x) / 2
-        if imgui.button(f"{fa.ICON_FA_PLAY} Preview (R)", ImVec2(bw, 0)):
+        if imgui.button(f"{fa.ICON_FA_PLAY} Preview", ImVec2(bw, 0)):
             app.request_render(full=False, force=True)
+        imgui.set_item_tooltip("Render at preview quality (R)")
         imgui.same_line()
-        if imgui.button(f"{fa.ICON_FA_IMAGE} Full (Shift+R)", ImVec2(bw, 0)):
+        if imgui.button(f"{fa.ICON_FA_IMAGE} Full Render", ImVec2(bw, 0)):
             app.request_render(full=True, force=True)
+        imgui.set_item_tooltip("Render at the full output size (Shift+R); it stays until settings change")
         if app.render_busy():
             imgui.progress_bar(app.progress, ImVec2(-em(5), 0), app.progress_msg)
             imgui.same_line()

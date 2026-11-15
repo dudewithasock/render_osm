@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -14,7 +15,7 @@ from imgui_bundle import portable_file_dialogs as pfd
 
 from config import APP_TITLE, SESSION_FILE, USER_STYLES_DIR, AppSettings, ensure_dirs
 from engine import EngineClient
-from geo import MapFrame, Region, expand_bbox
+from geo import MapFrame, Region, expand_bbox, merc, unmerc
 from osm import pbf
 from osm.layers import groups_for_layers
 from project import Project, delete_project, load_project, save_project
@@ -71,10 +72,11 @@ class App(WindowMixin):
         self.export_progress, self.export_msg = 0.0, ""
         self.image: np.ndarray | None = None
         self.image_scale = 1.0
-        # Signatures (hashes of the full project state) of the image on screen and of the last request:
-        # comparing them decides when to re-render (see _auto_render).
-        self.rendered_sig = ""
-        self.requested_sig = ""
+        # (content signature, scale) of the image on screen and of the last render request. The content
+        # signature hashes everything that affects the picture except its resolution, so a full-resolution
+        # render also counts as an up-to-date preview (see _auto_render).
+        self.rendered: tuple[str, float] = ("", 0.0)
+        self.requested: tuple[str, float] = ("", 0.0)
         self._last_sig = ""
         self._last_change = 0.0
         self._render_doc = (0, 0)
@@ -85,8 +87,8 @@ class App(WindowMixin):
         self._frame = 0
         self._screenshot = screenshot
         self._frames = frames
-        self._waiting_data = False
         self._pending = None
+        self._export_pending = None
 
     # ======================================================================================== session
     def _load_session(self) -> Project:
@@ -179,7 +181,7 @@ class App(WindowMixin):
 
     def on_data_settings_changed(self):
         self._pbf_cov.clear()
-        self.requested_sig = ""
+        self.requested = ("", 0.0)  # let the next auto-render retry with the new data source
 
     def show_picker(self):
         self.picker.frame_region()
@@ -196,6 +198,48 @@ class App(WindowMixin):
         r.name = place.name.split(",")[0].strip()
         self.on_region_changed(reframe=True)
         log(f"Region: {place.name}")
+
+    def region_from_view(self):
+        """Set the region to the area visible in the Region Picker or in the (zoomed) Map view.
+
+        Uses whichever of the two was drawn most recently (the active center tab), preferring the
+        picker when both are visible. The new region keeps the output's aspect ratio and is the
+        largest one that fits inside the visible area."""
+        picker_frame, view_frame = self.picker.last_frame, self.view.last_frame
+        if picker_frame >= 0 and picker_frame >= view_frame:
+            s, w, n, e = self.picker.visible_bbox()
+            source = "Region Picker"
+        else:
+            rect = self.view.visible_doc_rect()
+            if rect is None or self._render_doc[0] <= 0:
+                log("No view to take the region from: open the Region Picker or render a map first", error=True)
+                return
+            W, H = self._render_doc
+            lay = page_layout(W, H, self._render_style or self.project.style)
+            # only the map area of the page counts, not margins or the title band
+            x0, y0 = max(rect[0], lay.map_x), max(rect[1], lay.map_y)
+            x1, y1 = min(rect[2], lay.map_x + lay.map_w), min(rect[3], lay.map_y + lay.map_h)
+            if x1 - x0 < 2 or y1 - y0 < 2:
+                log("The visible part of the image contains no map", error=True)
+                return
+            fr = MapFrame(self._render_region, lay.map_w, lay.map_h, lay.map_x, lay.map_y)
+            w, n = fr.unproject(x0, y0)
+            e, s = fr.unproject(x1, y1)
+            source = "Map view"
+        # Both views are Web Mercator, so take the center in Mercator space and convert the visible
+        # size to ground kilometers with the scale factor at that latitude.
+        mx0, my0 = merc(w, s)
+        mx1, my1 = merc(e, n)
+        lon_c, lat_c = unmerc((mx0 + mx1) / 2, (my0 + my1) / 2)
+        k = 1.0 / math.cos(math.radians(float(lat_c)))
+        vis_w_km = abs(float(mx1 - mx0)) / k / 1000.0
+        vis_h_km = abs(float(my1 - my0)) / k / 1000.0
+        r = self.project.region
+        r.center_lat, r.center_lon = float(lat_c), float(lon_c)
+        r.width_km = max(0.1, min(80.0, min(vis_w_km, vis_h_km / max(1e-6, self.map_aspect()))))
+        # coming from the Map view, move the picker to the new region; from the picker, keep its view
+        self.on_region_changed(reframe=source == "Map view")
+        log(f"Region set from the {source}: {r.width_km:.2f} km wide")
 
     # ======================================================================================== styles
     def style_base(self) -> dict:
@@ -246,10 +290,13 @@ class App(WindowMixin):
         log(f"Deleted style '{name}'")
 
     # ======================================================================================== rendering
-    def signature(self, scale: float) -> str:
-        """Hash of everything that affects the image, including the data version: equal = up to date."""
+    def content_signature(self) -> str:
+        """Hash of everything that affects the picture, including the data version, but not its resolution.
+
+        The render scale is deliberately not part of it: a full-resolution render shows the same content
+        as a preview and must not be replaced by one."""
         p = self.project
-        d = [p.region.to_dict(), p.layers, p.style, p.output.to_dict(), scale, self.data.version]
+        d = [p.region.to_dict(), p.layers, p.style, p.output.to_dict(), self.data.version]
         return hashlib.sha1(json.dumps(d, sort_keys=True, default=str).encode()).hexdigest()
 
     def render_busy(self) -> bool:
@@ -262,25 +309,25 @@ class App(WindowMixin):
         version changes the signature and a complete render follows automatically."""
         p = self.project
         scale = 1.0 if full else self.settings.preview_scale
-        sig = self.signature(scale)
-        if not force and sig == self.requested_sig:
+        csig = self.content_signature()
+        if not force and self.requested == (csig, scale):
             return
         W, H = p.output.width, p.output.height
         Wp, Hp = max(64, int(round(W * scale))), max(64, int(round(H * scale)))
         bbox = self.fetch_bbox()
         groups = groups_for_layers(p.layers)
         files, missing = self.data.files_for(bbox, groups)
-        self.requested_sig = sig
+        self.requested = (csig, scale)
         if missing and (self.settings.auto_fetch or force):
             self.data.request(bbox, missing)
         if not files:
-            self._waiting_data = bool(missing)
+            # Nothing cached yet: the finished download bumps the data version, which changes the
+            # content signature and triggers the render then.
             if missing:
                 self.progress_msg = "Waiting for OSM data…"
             return
-        self._waiting_data = bool(missing)
         self.job = self.engine.render(files, p.region.to_dict(), Wp, Hp, p.style, p.layers, scale)
-        self._pending = (sig, scale, (W, H), Region.from_dict(p.region.to_dict()), dict(p.style))
+        self._pending = (csig, scale, (W, H), Region.from_dict(p.region.to_dict()), dict(p.style))
         self.progress, self.progress_msg = 0.0, "Starting"
 
     def export_dialog(self):
@@ -302,6 +349,9 @@ class App(WindowMixin):
             log(f"Exporting without missing data groups: {', '.join(missing)}", error=True)
         self.export_job = self.engine.export(files, p.region.to_dict(), p.output.width, p.output.height,
                                              p.style, p.layers, path, p.output.dpi)
+        # remember what was exported: the settings may change while the export runs
+        self._export_pending = (self.content_signature(), (p.output.width, p.output.height),
+                                Region.from_dict(p.region.to_dict()), dict(p.style))
         self.export_progress, self.export_msg = 0.0, "Starting export"
         log(f"Exporting {p.output.width}×{p.output.height} px to {path}")
 
@@ -324,14 +374,14 @@ class App(WindowMixin):
                 if is_export:
                     self.export_job = None
                     log(f"Exported {info.get('saved')} in {info.get('render_time', 0):.1f}s")
-                    self._show_image(img, 1.0, (self.project.output.width, self.project.output.height),
-                                     self.project.region, self.project.style)
-                    self.rendered_sig = self.signature(1.0)
+                    csig, doc, region, style = self._export_pending
+                    self._show_image(img, 1.0, doc, region, style)
+                    self.rendered = (csig, 1.0)
                 elif job == self.job:
                     self.job = None
-                    sig, scale, doc, region, style = self._pending
+                    csig, scale, doc, region, style = self._pending
                     self._show_image(img, scale, doc, region, style)
-                    self.rendered_sig = sig
+                    self.rendered = (csig, scale)
                     h, w = img.shape[:2]
                     self.last_info = f"Last render: {w}×{h} px in {info.get('render_time', 0):.2f}s"
             elif t == "cancelled":
@@ -361,16 +411,20 @@ class App(WindowMixin):
         the user pauses; the engine additionally drops superseded requests."""
         if not self.settings.auto_render:
             return
-        sig = self.signature(self.settings.preview_scale)
+        csig = self.content_signature()
         now = time.time()
-        if sig != self._last_sig:
-            self._last_sig = sig
-            self._last_change = now
+        if csig != self._last_sig:
+            self._last_sig, self._last_change = csig, now
             return
-        if sig != self.rendered_sig and sig != self.requested_sig and now - self._last_change > 0.3:
-            self.request_render()
-        # new data arrived while waiting: retry
-        if self._waiting_data and not self.data.status.busy and self.requested_sig != sig:
+        if now - self._last_change <= 0.3:
+            return
+        # Nothing to do if the image on screen shows the current content at preview quality or better
+        # (e.g. a full render), or if such a render has already been requested (in flight, waiting for
+        # data, or cancelled by the user, who then decides).
+        want = self.settings.preview_scale - 1e-6
+        shown = self.image is not None and self.rendered[0] == csig and self.rendered[1] >= want
+        coming = self.requested[0] == csig and self.requested[1] >= want
+        if not shown and not coming:
             self.request_render()
 
     def hover_lonlat(self):
@@ -415,10 +469,11 @@ class App(WindowMixin):
                 scale = img.shape[1] / max(1, p.output.width)
                 self._show_image(img, scale, (p.output.width, p.output.height), p.region, p.style)
                 self.view.fit()
-                # the saved render matches the saved settings: no need to re-render right away
-                # Marking the signature as rendered avoids an immediate (and possibly offline) re-render.
-                sig = self.signature(self.settings.preview_scale)
-                self.rendered_sig = self.requested_sig = self._last_sig = sig
+                # The saved render matches the saved settings: mark it as up to date (whatever its
+                # resolution) to avoid an immediate, possibly offline, re-render.
+                csig = self.content_signature()
+                self.rendered = self.requested = (csig, max(scale, self.settings.preview_scale))
+                self._last_sig = csig
         self.picker.frame_region()
         log(f"Opened project '{p.name}'")
 

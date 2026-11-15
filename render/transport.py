@@ -135,7 +135,7 @@ class TransportMixin:
                     self.stroke_paths(paths, st[col_key], ww, alpha, cap=skia.Paint.kButt_Cap, seed=400,
                                       canvas=canvas)
                 elif style == "dashed":
-                # Classic map railway: a dark line with a lighter dashed line on top.
+                    # Classic map railway: a dark line with a lighter dashed line on top.
                     self.stroke_paths(paths, st[col_key], ww, alpha, cap=skia.Paint.kButt_Cap, seed=400,
                                       canvas=canvas)
                     self.stroke_paths(paths, st["rail.dash_color"], ww * 0.55, alpha,

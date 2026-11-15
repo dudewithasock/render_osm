@@ -54,7 +54,7 @@ More: [Blueprint at 100 % zoom with the layer filter](examples/screenshot_layers
 
 | Panel | What it does |
 |---|---|
-| **Region** | Place search (Nominatim), interesting-place presets, center and width, data source, and a "load missing data" control |
+| **Region** | Place search (Nominatim), interesting-place presets, center and width, *Use current view* (take the region from the Region Picker or a zoomed Map view), data source, and a "load missing data" control |
 | **Layers** | Feature filter: water, nature, land use, buildings, road classes, rail, points (trees, traffic signs and signals, stops, POIs) and labels, with live feature counts |
 | **Output** | Image size presets (screen, A4/A3/A2 @ 300 dpi, posters), DPI, preview quality, render and export |
 | **Map** | The rendered map: scroll bars, smooth zoom, 100 % = one image pixel per screen pixel |
@@ -75,9 +75,9 @@ Shift-drag to draw a new one. The rectangle always has the aspect ratio of the o
 
 | Input | Action |
 |---|---|
-| Two-finger scroll / mouse wheel | pan (*Render → Mouse wheel zooms* switches this) |
-| ⌘/Ctrl + scroll | zoom at the cursor (animated) |
-| Drag (left or middle button) | pan |
+| Two-finger scroll / mouse wheel | zoom at the cursor (animated) |
+| Drag (one finger, left or middle button) | pan |
+| *Render → Scrolling zooms* switched off | scrolling pans, ⌘/Ctrl + scroll zooms |
 | Double-click / ⌥ + double-click | zoom in / out |
 | `F` or `0`, `1`, `+`/`-`, arrows | fit, actual pixels, zoom, pan |
 | `R` / `Shift+R` | render preview / full resolution |
