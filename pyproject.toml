@@ -1,0 +1,37 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "render-osm"
+version = "0.1.0"
+description = "Render OpenStreetMap regions in technical and artistic styles, with a Dear ImGui (docking) GUI"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "imgui-bundle>=1.93",
+    "skia-python>=144",
+    "opencv-python-headless>=4.10",
+    "numpy>=2.0",
+    "requests>=2.31",
+    "PyOpenGL>=3.1.9",
+    "pillow>=10",
+]
+
+[project.optional-dependencies]
+# read local .osm.pbf extracts (e.g. from download.geofabrik.de)
+pbf = ["osmium>=4.0"]
+
+# Flat application layout: run with `python main.py` from the repository root.
+[tool.setuptools]
+py-modules = ["main", "config", "geo", "engine", "project", "cli"]
+packages = ["gui", "osm", "render"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.flake8]
+max-line-length = 120
+
+[tool.pycodestyle]
+max-line-length = 120
