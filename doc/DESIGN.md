@@ -1,0 +1,959 @@
+# Render OSM: design document
+
+State of version 0.1.0 (branch `initial-release-0.1.0`, November 2026). This document explains how
+the application is built and why: the GUI stack, the libraries, the data pipeline, the renderer and
+its artistic effects, persistence, and where the CPU time goes. It is meant for anyone changing the
+code. File references are relative to the repository root.
+
+**Contents**
+
+1. [Overview](#1-overview)
+2. [GUI framework: Dear ImGui, imgui-bundle and Dear PyGui](#2-gui-framework-dear-imgui-imgui-bundle-and-dear-pygui)
+3. [Libraries and external services](#3-libraries-and-external-services)
+4. [What runs natively and what runs in Python](#4-what-runs-natively-and-what-runs-in-python)
+5. [OSM data pipeline](#5-osm-data-pipeline)
+6. [Rendering](#6-rendering)
+7. [Style system and artistic effects](#7-style-system-and-artistic-effects)
+8. [GUI implementation and controls](#8-gui-implementation-and-controls)
+9. [Projects and persistence](#9-projects-and-persistence)
+10. [Performance](#10-performance)
+11. [Testing and verification](#11-testing-and-verification)
+12. [Known limitations and future work](#12-known-limitations-and-future-work)
+
+---
+
+## 1. Overview
+
+Render OSM loads OpenStreetMap (OSM) data for a rectangular region and renders it as a raster image
+in one of several styles, from a clean technical map to watercolor or an antique engraving. A desktop
+GUI lets you choose the region, the feature layers and the style, shows the result with smooth
+pan and zoom, saves projects and exports print-resolution images.
+
+Design goals, in priority order:
+
+1. **The GUI never stutters.** Rendering, parsing and downloads all run off the GUI thread, and
+   heavy CPU work runs in separate processes.
+2. **Artistic quality.** Anti-aliased vector drawing (skia), real typography and raster effects (numpy, OpenCV).
+3. **Offline first.** Local `.osm.pbf` extracts are the primary data source and everything is cached.
+   The public Overpass API is a fallback.
+4. **Reproducible projects.** A project stores everything needed to re-render the same map.
+5. **Previews look like the final output.** All sizes scale with the image, so a 50 % preview is a
+   faithful miniature of the export.
+
+### 1.1 Module map
+
+| Module | LOC | Responsibility |
+|---|---:|---|
+| [`main.py`](../main.py) | 19 | Entry point: GUI, or `main.py render …` for the CLI |
+| [`config.py`](../config.py) | 118 | App name and version, per-platform folders, `AppSettings` |
+| [`geo.py`](../geo.py) | 136 | Web Mercator projection, `Region`, `MapFrame` (lon/lat to pixels) |
+| [`engine.py`](../engine.py) | 194 | Render worker process and its client (queues, shared memory) |
+| [`project.py`](../project.py) | 204 | Project model, save/load, size and region presets |
+| [`cli.py`](../cli.py) | 100 | Headless rendering |
+| [`osm/layers.py`](../osm/layers.py) | 288 | Layer catalogue, fetch groups, Overpass selectors, tag classification |
+| [`osm/overpass.py`](../osm/overpass.py) | 198 | Overpass client: queries, retries, per-group disk cache |
+| [`osm/pbf.py`](../osm/pbf.py) | 185 | Extraction from local `.osm.pbf` files (pyosmium) |
+| [`osm/parse.py`](../osm/parse.py) | 351 | Overpass-style JSON to numpy layers, multipolygon assembly |
+| [`render/style.py`](../render/style.py) | 482 | Style parameter schema, presets, colors, user styles |
+| [`render/layout.py`](../render/layout.py) | 42 | Page layout (margins, title band), shared by GUI and renderer |
+| [`render/pathutil.py`](../render/pathutil.py) | 106 | Projection, simplification, culling, numpy to skia path |
+| [`render/paint.py`](../render/paint.py) | 28 | Color and paint helpers |
+| [`render/renderer.py`](../render/renderer.py) | 455 | Render pipeline: areas, water, buildings, points, orchestration |
+| [`render/transport.py`](../render/transport.py) | 137 | Roads and railways (mixin of `Renderer`) |
+| [`render/sea.py`](../render/sea.py) | 85 | Sea polygons from coastlines |
+| [`render/labels.py`](../render/labels.py) | 472 | Label placement and text layout |
+| [`render/frames.py`](../render/frames.py) | 192 | Coordinate grid and frames |
+| [`render/overlays.py`](../render/overlays.py) | 324 | Compass, scale bar, titles, attribution |
+| [`render/fx.py`](../render/fx.py) | 306 | Noise, watercolor, waterlines, patterns, finishing pass |
+| [`gui/app.py`](../gui/app.py) | 450 | Application state, render scheduling, styles, projects |
+| [`gui/window.py`](../gui/window.py) | 314 | Window: toolbar, HUD, menus, status bar, dock layout, runner |
+| [`gui/map_view.py`](../gui/map_view.py) | 251 | Zoomable, scrollable view of the rendered image |
+| [`gui/region_picker.py`](../gui/region_picker.py) | 313 | Slippy map with the editable region rectangle |
+| [`gui/services.py`](../gui/services.py) | 335 | Data loading, place search, tile loading (background) |
+| [`gui/texture.py`](../gui/texture.py) | 69 | numpy to OpenGL textures |
+| [`gui/panels/`](../gui/panels/) | 702 | Region, Layers, Style, Output and Projects panels |
+
+Modules are top-level (flat layout) and run from the repository root; sub-packages use relative
+imports internally and absolute imports (`from render import style`) across packages.
+
+### 1.2 Processes and threads
+
+```mermaid
+flowchart LR
+  subgraph GUI["GUI process"]
+    MT["Main thread<br/>Dear ImGui frame loop<br/>(GLFW + OpenGL)"]
+    DL["data-loader thread<br/>DataManager"]
+    TP["tile threads (2)<br/>TileManager"]
+    NS["search thread<br/>Nominatim"]
+    LS["engine-listener thread"]
+  end
+  ENG["render-engine process<br/>parse + render (skia, numpy, OpenCV)"]
+  PBF["PBF extraction process<br/>(pyosmium), per area"]
+  CACHE[("Disk cache<br/>overpass/*.json, *.pkl, tiles")]
+  OVP(("Overpass API"))
+  NOM(("Nominatim"))
+  TIL(("Tile servers"))
+
+  MT -- "render command (Queue)" --> ENG
+  ENG -- "progress / stats / image name (Queue)" --> LS
+  ENG -. "RGBA image (shared memory)" .-> LS
+  LS -- "events (queue.Queue)" --> MT
+  MT -- "request(bbox, groups)" --> DL
+  DL -- spawn --> PBF
+  DL -- HTTP --> OVP
+  DL --> CACHE
+  PBF --> CACHE
+  ENG -- "reads" --> CACHE
+  TP -- HTTP --> TIL
+  TP --> CACHE
+  NS -- HTTP --> NOM
+```
+
+| Unit | Kind | Why it is separate |
+|---|---|---|
+| Main thread | thread | Dear ImGui must run on the thread that owns the OpenGL context. Python GUI code costs about 0.8 ms per frame ([§10.4](#104-gui-frame-cost)) |
+| Render engine | **process** (`multiprocessing`, spawn) | skia-python keeps the GIL while it draws. In a thread, a 1–2 s render would freeze the GUI ([§4](#4-what-runs-natively-and-what-runs-in-python)) |
+| PBF extraction | **process**, one per extraction | Iterates millions of OSM objects in Python for about 60 s |
+| data-loader | thread | Network I/O (releases the GIL), cache lookups, supervises the PBF process |
+| tile threads | thread pool (2) | Download and decode map tiles; 2 workers per the OSM tile policy |
+| search | thread | One Nominatim request at a time |
+| engine-listener | thread | Blocks on the engine's result queue and copies images out of shared memory |
+
+---
+
+## 2. GUI framework: Dear ImGui, imgui-bundle and Dear PyGui
+
+### 2.1 Dear ImGui
+
+[Dear ImGui](https://github.com/ocornut/imgui) (Omar Cornut) is a C++ **immediate-mode** GUI
+library. There are no widget objects: every frame the application calls functions such as
+`Button("Render")` or `SliderFloat(...)`, which draw the widget and return its interaction result in
+the same call. The library keeps only a small amount of state (window positions, open tree nodes,
+active items) keyed by hashed IDs. This makes UIs whose structure depends on data very simple to
+write: the code that draws the UI *is* the UI logic.
+
+**Docking** (dragging windows into tabbed or split dock nodes) and **multi-viewports** are developed
+on the long-lived `docking` branch of the Dear ImGui repository. It is kept in sync with `master` and
+is what most applications, including this one, use. Dear ImGui also ships `ShowDemoWindow()`, the
+canonical interactive demo of every widget, reachable here via *Help → Dear ImGui Demo*.
+
+### 2.2 imgui-bundle
+
+[imgui-bundle](https://github.com/pthom/imgui_bundle) by Pascal Thomet (`pthom`) packages Dear ImGui
+(docking branch) with a curated set of add-ons and gives them Python bindings that follow the C++ API
+closely (`imgui.button(...)`, `imgui.slider_float(...)`). Version 1.93 is used here.
+
+* **Bindings:** generated with pthom's binding generator *litgen* (the `.pyi` stubs carry
+  `litgen_stub` markers) on top of **nanobind**. The C++ API maps nearly one-to-one, so ImGui's
+  C++ documentation applies directly.
+* **Hello ImGui:** an application framework included in the bundle. This app uses it for the
+  runner (window, GLFW, OpenGL 3 backend), **programmatic docking layouts** (`DockingParams`,
+  `DockingSplit`, `DockableWindow`), menu and status bars, the View menu (windows, layouts,
+  themes), ini persistence of window geometry and layout, icon fonts (FontAwesome 6), FPS idling and
+  `final_app_window_screenshot()` (used for automated GUI screenshots).
+* **ImmApp:** starts Hello ImGui with add-ons. Here it is `immapp.run(runner_params,
+  AddOnsParams(with_implot=True))` so that the ImPlot demo is available.
+* **Other add-ons** (ImPlot, ImPlot3D, imgui-node-editor, ImGuizmo, ImmVision, imgui_md,
+  portable-file-dialogs, …). Only ImPlot (demo) and **portable-file-dialogs** (native
+  open/save/folder dialogs, polled asynchronously) are used.
+* **Version notes (1.93):** `GetContentRegionMax()` no longer exists (use `get_content_region_avail()`),
+  `ImDrawList.add_rect(p0, p1, col, rounding, thickness)` takes rounding before thickness, and the
+  backend enum is `RendererBackendType.open_gl3`. Textures are passed as `imgui.ImTextureRef(gl_texture_id)`.
+
+### 2.3 Comparison with Dear PyGui
+
+[Dear PyGui](https://github.com/hoffstadt/DearPyGui) (DPG, Jonathan Hoffstadt) is also built on
+Dear ImGui, but wraps it in a different programming model. The facts below were checked against
+DPG 2.3.1.
+
+| Aspect | imgui-bundle | Dear PyGui 2.3 |
+|---|---|---|
+| Programming model | Immediate mode, the Dear ImGui API itself | **Retained mode**: create items once (`add_window`, `add_slider_float`, … – 177 `add_*` functions), then mutate them (`configure_item`, `set_value`) and react in callbacks |
+| API fidelity | Almost 1:1 with C++ ImGui, incl. `imgui.internal` | DPG's own API; ImGui internals are not exposed |
+| Docking | Full docking branch, plus Hello ImGui's **code-defined layouts** (splits, ratios, which window goes where, several named layouts, "restore layout") | `configure_app(docking=True, docking_space=True)`; the layout is only persisted through an init file (`init_file`, `load_init_file`); there is no API to build a dock layout in code |
+| Demos | `imgui.show_demo_window()`, `implot.show_demo_window()`, plus a large bundle demo | DPG's own demo (`dearpygui.demo.show_demo()`) **and** `show_imgui_demo()` / `show_implot_demo()` |
+| Custom drawing | `ImDrawList` per window (lines, images with UVs, clipping), direct `ImGuiIO` access (e.g. `mouse_wheel_h` for horizontal trackpad scrolling) | Drawing items (`draw_line`, `draw_image`, …) in a drawlist item; input through handler registries and callbacks |
+| Textures | Any GL texture id via `ImTextureRef`; we upload `uint8` RGBA with mipmaps via PyOpenGL | Texture registry; raw/dynamic textures are float data (`mvFormat_Float_rgba` by default) |
+| Extras | Many add-ons (node editor, gizmo, markdown, image inspector, file dialogs) | Plots (ImPlot) and node editor built in |
+
+**Why imgui-bundle for this app:** the map view needs custom input handling (horizontal and
+vertical trackpad deltas, modifier-dependent zoom, drag) and custom drawing (textured quads with
+exact UVs, HUD overlays). The window needs a docking layout that is defined in code and restorable.
+Both are natural in immediate mode with the raw Dear ImGui API and Hello ImGui. Uploading large
+`uint8` images to our own mipmapped GL textures also avoids float32 texture data, which would be four
+times larger (a 3000×2250 RGBA image is 27 MB as `uint8` and 108 MB as `float32`). DPG remains a
+good choice for form-like tools where a retained widget tree is convenient.
+
+---
+
+## 3. Libraries and external services
+
+| Library | Version | Role | Why chosen (alternatives considered) |
+|---|---|---|---|
+| **imgui-bundle** | 1.93.0 | GUI, docking, menus, dialogs, demos | See [§2](#2-gui-framework-dear-imgui-imgui-bundle-and-dear-pygui) |
+| **PyOpenGL** | 3.1.10 | Create and update GL textures, mipmaps, filters | Direct control over texture format, mipmaps (smooth zoom-out) and filtering. The bundle's `immvision.GlTexture` would have been an alternative |
+| **skia-python** | 144.1 | All vector drawing: paths, strokes, dashes, path effects, shaders, text, image filters, blend modes | Highest-quality anti-aliasing, real typography with system fonts, `DiscretePathEffect` (hand-drawn wobble), `Path1DPathEffect` (rail ties), `RSXform` text, blur filters and `kMultiply`/`kPlus` blending. Alternatives: pycairo (no path effects such as jitter or stamped dashes), PIL `ImageDraw` (no anti-aliased thick lines), matplotlib (slow for this volume, chart-oriented), OpenCV drawing (no proper joins, alpha blending or typography) |
+| **numpy** | 2.5 | Geometry arrays, all raster math | Vectorized projection, culling and simplification; effects as array math |
+| **OpenCV** (headless) | 5.0 | Gaussian blur, `remap` (displacement), distance transform, connected components, contours, polygon fill, image codecs | Fast C++ image operations that release the GIL; headless wheels have no GUI dependencies |
+| **Pillow** | 13.0 | Save exports with DPI metadata (PNG/JPEG/TIFF) | Writes DPI metadata; OpenCV `imwrite` does not |
+| **requests** | 2.34 | HTTP for Overpass, Nominatim and tiles (streaming, retries) | Simple streaming downloads with progress |
+| **osmium** (pyosmium) | 4.3.2 | Read `.osm.pbf` with node locations and C++ tag filters | The reference OSM library (libosmium) with prebuilt wheels; **optional** |
+| stdlib `multiprocessing` | – | Engine and PBF processes (spawn), `Queue`, `Value`, `shared_memory` | Process isolation from the GIL; shared memory avoids pickling large images |
+| stdlib `threading`, `concurrent.futures` | – | Background I/O | I/O releases the GIL |
+
+Not used, on purpose: shapely/GEOS (geometry is never needed as objects; numpy arrays plus skia
+paths are faster), orjson (optional; `osm/parse.py` uses it when installed).
+
+**External services**
+
+| Service | Used for | Policy compliance in the app |
+|---|---|---|
+| [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API) | OSM data fallback | Only enabled groups, one combined query, cached; no `maxsize`, 120 s timeout; 30 s pause after HTTP 429; exponential backoff on 502/503/504; fallback servers. See README "Data sources" |
+| [Geofabrik downloads](https://download.geofabrik.de) | `.osm.pbf` extracts (manual download) | No automatic downloads |
+| [Nominatim](https://operations.osmfoundation.org/policies/nominatim/) | Place search | Only on explicit search; ≥ 1.1 s between requests; identifying User-Agent |
+| [OSM tiles](https://operations.osmfoundation.org/policies/tiles/) / CARTO | Region picker background | Visible tiles only, 2 parallel downloads, disk cache for 30 days, attribution shown |
+
+All HTTP requests send `User-Agent: RenderOSM/<version> (artistic OpenStreetMap renderer; python-requests)`.
+
+---
+
+## 4. What runs natively and what runs in Python
+
+| Area | Native (C/C++) | Python |
+|---|---|---|
+| GUI | Dear ImGui layout, widgets, draw lists, GLFW events, OpenGL rendering, docking | Per-frame calls that describe the UI (≈0.8 ms/frame), state logic |
+| Map display | GPU: the rendered image is one textured quad; pan and zoom only change its screen rectangle | Zoom and scroll math |
+| Rasterization | skia: path filling and stroking, path effects, text shaping and rasterization, shaders, blur | Orchestration, paint setup, per-symbol loops (trees, POI dots) |
+| Geometry preparation | numpy: projection, simplification, culling, gathering; skia: path deserialization | Building index arrays and headers (vectorized) |
+| Raster effects | numpy ufuncs, OpenCV (blur, remap, distance transform, contours) | Composition of the steps |
+| Labels | skia: text measurement, `TextBlob` from `RSXform`s | **Placement logic: merging street segments, glyph layout along lines, collision grid** |
+| Data parsing | `json` C decoder (or orjson), pickle | Per-element conversion of JSON dicts to arrays, ring assembly |
+| PBF extraction | libosmium: decoding, node-location index, tag filters | Per-object bbox tests and tag dicts for the objects that pass the filters |
+
+**The GIL decision.** In a test, a Python thread incrementing a counter made almost no progress
+while another thread was inside a single 2 s skia `drawPath` call. skia-python (pybind11) does not
+release the GIL during draw calls. Rendering therefore
+runs in its own process; the GUI process stays responsive at the display refresh rate (120 FPS
+measured) during renders.
+
+---
+
+## 5. OSM data pipeline
+
+### 5.1 Layers, groups and classification
+
+[`osm/layers.py`](../osm/layers.py) defines about 30 user-facing **layers** (`LayerDef`: key, label,
+category, fetch groups, geometry kind, default on/off). Layers are fetched in **groups**, one
+Overpass query or cache file each:
+
+| Group | Contains |
+|---|---|
+| `water` | `natural=water`, `waterway=riverbank/dock/basin`, `landuse=reservoir/basin` areas; river/canal/stream lines; `natural=coastline` |
+| `areas` | parks, sports, forest, grass, farmland, wetland, sand, cemetery, land use, parking, piers (`AREA_RULES`) |
+| `buildings` | everything with `building=*` |
+| `roads` | `highway=*` classes (`HIGHWAY_CLASS` maps them to 6 road layers), pedestrian areas |
+| `rail` | `railway=rail/subway/tram/light_rail/…` |
+| `trees`, `traffic`, `transit`, `pois`, `places` | point features and place names |
+
+`groups_for_layers()` turns the enabled layers into the groups to load, so disabling buildings
+avoids downloading the largest group. Classifier functions (`classify_area`, `classify_road`, …)
+map an element's tags to `(layer, class)`, e.g. `highway=primary_link` becomes `("roads_major", "primary")`.
+`matches_group()` mirrors the Overpass selectors in Python so that one combined download can be
+split into per-group cache files.
+
+### 5.2 Overpass client and cache
+
+[`osm/overpass.py`](../osm/overpass.py):
+
+* **Query:** `[out:json][timeout:120];( <selectors with bbox> )->.a; node.a; out qt; way.a; out tags geom qt; rel.a; out geom qt;`.
+  `out tags geom` returns ways with tags and inline coordinates but without node id lists, which
+  makes responses smaller. Relations come with full member geometry.
+* **Combined requests:** all missing groups of a region are fetched in **one** query
+  (`download_groups`), then split with `matches_group` into `<group>__<s>_<w>_<n>_<e>.json` files.
+  Areas larger than about 30 km² (0.004 deg²) are fetched group by group instead.
+* **Cache lookup:** `find_cached(group, bbox)` scans the cache folder names and returns the smallest
+  cached bbox that contains the request, if it is at most 40× larger. The fetch bbox is the
+  visible bbox plus 8 %, snapped outward to a 0.002° grid, so small pans hit the cache.
+* **Robustness:** streaming to a temporary file with progress callbacks; HTTP 429 means a pause of
+  at least 30 s; 502/503/504 trigger exponential backoff (5, 10, 20, 40, 60 s) and then the next
+  endpoint; a `remark` with a runtime error at the end of the JSON counts as failure.
+
+### 5.3 Local PBF extraction
+
+[`osm/pbf.py`](../osm/pbf.py) produces the **same cache files** as the Overpass client, so the rest
+of the pipeline does not know where the data came from. `extract(path, bbox)` runs in a spawned
+process and scans the file in two passes with pyosmium:
+
+1. **Relations pass:** `FileProcessor(path, RELATION)` with a C++ `KeyFilter` on relevant keys;
+   collects multipolygon relations that match a group and the ids of their member ways.
+2. **Nodes and ways pass:** `FileProcessor(path, NODE | WAY).with_locations()`, with the key
+   filter **enabled only for nodes** (`KeyFilter(...).enable_for(NODE)`). Ways cannot be key-filtered
+   because untagged ways can be multipolygon members.
+   * Nodes inside the bbox that match a group are kept.
+   * Ways: a cheap sampled bbox test (both ends plus every ⌊n/8⌋-th node, against the bbox grown by
+     0.03°) runs before the tag dict is built. Member ways' coordinates are always stored for step 3.
+3. **Assembly:** relations whose member geometry touches the bbox are emitted in Overpass format.
+
+The GUI and CLI extract a padded area (bbox grown by 60 %, snapped to 0.01°, clipped to the file's
+header bbox), so nearby regions are already cached. Measured on the 225 MB *Regierungsbezirk Köln*
+file: about 4.2 M objects pass the filters, 245 k are kept for a 5.5 × 7 km area, **≈ 60 s** in total.
+
+### 5.4 Parsing into numpy layers
+
+[`osm/parse.py`](../osm/parse.py) converts a group file into a dict of `LayerGeo` objects:
+
+```text
+LayerGeo
+  kind       'area' | 'line' | 'point'
+  pts        (N, 2) float64   lon/lat of ALL coordinates of ALL features, concatenated
+  part_off   (P+1,) int64     part p (a ring or a polyline) is pts[part_off[p]:part_off[p+1]]
+  feat_part  (F+1,) int64     feature f consists of parts feat_part[f]:feat_part[f+1]
+  cls        (F,) str         class, e.g. 'primary', 'residential', 'tree'
+  z          (F,) int16       OSM layer tag
+  flags      (F,) uint8       bridge = 1, tunnel = 2, minor rail = 4
+  names      list[str|None]   name tag
+  num        (F,) float32     building levels / population
+```
+
+This flat layout makes projection, culling and path building fully vectorized: there is no Python
+loop over features at render time. Details:
+
+* **Multipolygons:** member ways are joined into rings by matching endpoints (hash map keyed by
+  coordinates rounded to 1e-7°); outer rings are oriented counter-clockwise and inner rings
+  clockwise, so holes work with **non-zero winding**. This also keeps overlapping features of
+  one layer filled, which even-odd filling would turn into holes.
+* **Pickle cache:** the parsed result is stored next to the JSON as `*.v3.pkl` (`PARSE_VERSION`)
+  and reused while it is newer than the JSON. The pickle refers to the `osm.parse` module path, so
+  a module move invalidates it (it is then re-parsed once).
+* `merge_layers()` concatenates layers that appear in several groups.
+
+### 5.5 DataManager (GUI side)
+
+[`gui/services.py`](../gui/services.py) `DataManager` runs a worker thread waiting on a condition
+variable. `request(bbox, groups)` replaces any pending request. For each request it checks the cache
+and loads missing groups from a covering PBF (data source *Auto* or *Local only*) or from Overpass,
+then increments `version`. The version is part of the render signature, so new data triggers a
+re-render. `files_for(bbox, groups)` is memoized for 3 s because the panels call it every frame.
+
+---
+
+## 6. Rendering
+
+### 6.1 The engine process
+
+```mermaid
+sequenceDiagram
+  participant G as GUI main thread
+  participant E as engine process
+  participant L as listener thread
+  G->>E: cmd_q.put(render job 42: files, region, W, H, style, layers)
+  Note over G,E: current_preview (shared Value) = 42
+  E->>E: drain queue, keep only the newest render
+  E->>E: load + parse groups (LRU of 40 parsed files)
+  E-->>L: res_q: stats (feature counts)
+  loop at each stage
+    E-->>L: res_q: progress (frac, message)
+    E->>E: cancelled if current_preview != 42
+  end
+  E->>E: SharedMemory(create) and copy RGBA
+  E-->>L: res_q: done (shm name, shape, timings)
+  L->>L: attach, copy to numpy, unlink
+  L-->>G: events queue
+  G->>G: upload GL texture (mipmaps), update view
+```
+
+[`engine.py`](../engine.py):
+
+* `EngineClient` starts `_worker_main` with the **spawn** start method (safe with GUI libraries on
+  macOS). Commands are dicts on a `multiprocessing.Queue`.
+* **Coalescing:** the worker drains all queued commands and executes non-render commands (exports)
+  plus only the **newest** render. Dragging a slider therefore never queues up stale renders.
+* **Cancellation:** a shared `Value('q')` holds the newest preview job id. The renderer's
+  `progress()` callback raises `RenderCancelled` when it differs, so cancellation takes effect at the
+  next stage boundary. Exports have their own cancel flag.
+* **Result transfer:** the image goes into `multiprocessing.shared_memory.SharedMemory` (with
+  `track=False`, Python 3.13+), and only its name and shape go through the queue. The listener thread
+  in the GUI copies it out and unlinks the segment, so the GUI thread never blocks on a pipe.
+* **Data:** the engine keeps up to 40 parsed group files in an LRU, so re-renders skip loading entirely.
+
+### 6.2 Coordinate systems and units
+
+* **Region:** center lat/lon plus ground width in km. The height follows the output aspect ratio
+  ([`render/layout.py`](../render/layout.py) `page_layout()`), so the region always fills the
+  map area exactly.
+* **Page layout:** margin = `frame.margin × short side`; an optional title band of
+  `title.size × u × 2.4`. The **map rect** is what remains; the GUI uses the same function to compute
+  the bbox to fetch.
+* **Projection** ([`geo.py`](../geo.py) `MapFrame`): Web Mercator. Scale factor
+  `k = 1/cos(lat_center)`; `merc_width = width_km × 1000 × k`; `s = map_w / merc_width` pixels per
+  Mercator meter. `project()` converts an `(N, 2)` lon/lat array in one vectorized call.
+* **Size unit `u`** = short image side / 1000. All style sizes (line widths, fonts, spacings) are in
+  `u`, so a 50 % preview is an exact miniature of the export.
+* **Line unit** `lw = u × line_scale × auto`, with `auto = clamp((2.5 km / width_km)^0.4, 0.4, 1.8)`
+  when *Scale lines with map extent* is on: wide regions get thinner lines, close-ups thicker ones.
+
+### 6.3 From numpy arrays to skia paths
+
+[`render/pathutil.py`](../render/pathutil.py):
+
+1. **`Projected(geo, frame.project, W, H)`** projects all points of a layer at once.
+2. **Simplification:** points are quantized to a 0.35 px grid; consecutive points in the same cell
+   are dropped, except each part's first and last point (vectorized with `np.add.reduceat`).
+3. **Culling:** per-part bounding boxes via `np.minimum/maximum.reduceat`; `visible_parts()` keeps
+   parts that intersect the image (plus a padding of a few line widths).
+4. **Path building:** skia-python offers no bulk API, and adding points one by one from Python is
+   slow. `path_from_parts()` therefore writes **SkPath's binary serialization (version 5)** directly
+   and loads it with `Path.readFromMemory()`:
+
+   ```text
+   int32 header  = 5 | (fillType << 8)        # version 5, 0 = winding, 1 = even-odd
+   int32 nPoints, int32 nConics (0), int32 nVerbs
+   float32[2 × nPoints]                       # points
+   uint8[nVerbs]  0 = move, 1 = line, 5 = close (padded to 4 bytes)
+   ```
+
+   For 20 000 polylines with 600 000 points this takes **0.011 s versus 0.58 s** with `addPoly`
+   (about 50×).
+5. **Chunking:** strokes are drawn in chunks of about 256 parts (`paths_chunked`). One huge stroked
+   path was about 2× slower to rasterize: for 600 k random-walk points, chunks of 1–200 polylines
+   took 0.88–1.27 s versus 2.0–2.4 s for one path (miter and round joins); chunks of 2000 were in
+   between. Fills are fast
+   either way (0.06 s for 30 000 polygons).
+
+### 6.4 Pipeline
+
+`Renderer.run()` in [`render/renderer.py`](../render/renderer.py):
+
+```mermaid
+flowchart TD
+  A["clear canvas: background color"] --> B["clip to map rect, fill land"]
+  B --> C["land use: farmland, residential, commercial, industrial, parking, cemetery"]
+  C --> D["greens: grass, sand, wetland, parks, sports, forest + patterns / tree symbols"]
+  D --> E["pedestrian areas"]
+  E --> F["water: sea from coastlines + water areas, waterlines, patterns, shore line; rivers"]
+  F --> G["piers"]
+  G --> H["buildings: shadows, fills/palette, patterns, outlines"]
+  H --> I["transport: roads by z-level, railways (optional glow)"]
+  I --> J["points: trees, traffic, transit, POIs"]
+  J --> K["labels: places, areas, streets, rivers, POIs"]
+  K --> L["coordinate grid; end clip"]
+  L --> M["frame, compass, scale bar, title, attribution"]
+  M --> N["finishing pass (numpy): saturation, sepia, paper, stains, vignette, grain"]
+```
+
+The canvas is a skia raster surface (`kRGBA_8888`, premultiplied). The finishing pass reads it back
+as a numpy array (`makeImageSnapshot().toarray()`), which is the image returned to the GUI.
+Watercolor washes are numpy-generated images composited back into the skia canvas mid-pipeline.
+
+### 6.5 Element by element
+
+**Areas** (`fill_area`): one path per layer (all features, culled) filled with the layer color, or
+turned into a watercolor wash ([§7.4](#74-watercolor-washes)), then an optional pattern fill
+([§7.3](#73-patterns-hatch-crosshatch-waves-dots-stipple)) and an optional outline. The fill uses
+non-zero winding; holes come from ring orientation ([§5.4](#54-parsing-into-numpy-layers)).
+
+**Water and sea:**
+
+* The **sea** comes from `natural=coastline`, which has land on its left
+  ([`render/sea.py`](../render/sea.py)). Assembling coastline fragments into polygons along the map
+  edge is fragile with clipped or incomplete data, so a raster method is used:
+  1. Rasterize all coastlines as 1 px 8-connected barriers (2× supersampled up to 9 MP).
+  2. Label the remaining pixels with `cv2.connectedComponents` (4-connectivity, so diagonal steps in
+     a barrier cannot leak).
+  3. For three points per coastline segment, sample 2.5 px to the right (sea side) and to the left
+     (land side); each sample votes for the component it hits. Components with more sea votes than
+     land votes are sea.
+  4. Absorb barrier pixels touching sea, smooth, trace with `cv2.findContours(RETR_CCOMP)`, simplify
+     with `approxPolyDP(0.6)` and build an even-odd skia path.
+
+  This has not been exercised on real coastal data yet ([§12](#12-known-limitations-and-future-work)).
+* **Water areas** and the sea are filled (or washed); then waterlines, patterns and the shore line
+  follow. The shore line strokes the **union** of all water paths (`skia.Simplify`), so adjacent
+  water polygons show no internal seams.
+* **Waterways** (river, canal, stream, ditch with width multipliers 1.4, 1.0, 0.55, 0.35) are stroked
+  with the water areas clipped out (`clipPath(..., kDifference)`), so a river's centerline only shows
+  where no river polygon exists.
+
+**Buildings:**
+
+* **Shadows:** buildings are grouped by height buckets (≤ 2.5, ≤ 4.5, ≤ 7.5, more levels; `num` holds
+  `building:levels` or height / 3.2 m). Each bucket is drawn offset along `buildings.shadow_angle` by
+  `shadow_length × lw × 1.2 × mid-level`, with a small blur mask filter. This gives a cheap 2.5D look.
+* **Palette fill:** with `buildings.palette` set, each building gets a random palette color with
+  probability `palette_mix`; there is one path per color. The random generator is seeded, so results
+  are stable between renders.
+* Optional hatch/crosshatch pattern, then the outline stroke (butt caps), chunked.
+
+**Transport** ([`render/transport.py`](../render/transport.py)):
+
+* **Z-levels** from the `layer` tag and the bridge/tunnel flags: tunnels ≤ −1, ground 0,
+  bridges ≥ 1. Levels are drawn bottom-up; within a level all casings are drawn first, then all
+  fills from minor to major roads, so junctions merge cleanly.
+* Casing width = road width + 2 × max(casing width, 0.4 lw). Bridges always get butt-capped casings;
+  tunnels are drawn with `roads.tunnel_alpha` and dashes.
+* Paths and tracks are optionally dashed ([3w, 2w]).
+* **Rail styles:**
+  * *solid*
+  * *dashed:* the classic black-and-white pattern; a dark stroke with a lighter dashed stroke on top
+  * *ties:* a thin line plus a `Path1DPathEffect` stamping a 1.4w × 0.28w rectangle every 2.2w,
+    rotated with the track
+
+  Sidings and yards are drawn at 60 % width; tunnels are faint.
+* **Neon glow:** roads and rails are recorded into a `skia.Picture`, drawn three times with
+  `ImageFilters.Blur` (radius 2.2r, r, 0.35r at alpha 0.55, 0.8, 0.9 × glow) using the **additive**
+  blend mode `kPlus`, then drawn once more sharply.
+
+**Points:** trees are circles with ±25 % random radius (a wash in watercolor mode); traffic and POI
+features are dots and transit stops squares, all with a halo outline. These use per-point Python loops
+(`path.addCircle`); with up to ~10 k points that costs a few milliseconds.
+
+### 6.6 Text and labels
+
+**Text rendering** uses system fonts via `skia.Typeface.MakeFromName(family, FontStyle)` (macOS
+offers about 300 families; unknown names fall back to the default font). Text is built as
+`skia.TextBlob.MakeFromRSXform(text, xforms, font)`: one rotation/scale/translation per glyph. The
+same code renders horizontal text with letter spacing and curved text along streets. A halo is a
+stroked copy of the blob (round joins) drawn under the fill.
+
+**Placement** ([`render/labels.py`](../render/labels.py), `LabelPlacer`):
+
+* **Collisions:** a boolean occupancy grid with cells of 3u. A label is placed only if all of its
+  glyph boxes are free and inside the map rect; placed boxes are padded. Areas for the compass, scale
+  bar, cartouche or title block and the attribution are reserved first.
+* **Priority order:** place names, area names, street names, river names, POI names.
+* **Place names:** ranked by place type (city > town > suburb > quarter/village > neighbourhood > …)
+  with size factors `[1.7, 1.45, 1.2, 1.0, 0.85, 0.75, 0.7]`, uppercase and letter-spaced for districts.
+  City or town labels are skipped when the whole map lies inside that place (width < 12 km or < 4 km).
+  Long names wrap at the space nearest the middle.
+* **Area names** (water, parks, forest, cemeteries): the label point is the **pole of inaccessibility**
+  approximated on a raster. Rasterize the feature at 96 px over its largest dimension, clip it to the
+  visible map, run `cv2.distanceTransform`, and use the maximum distance as the point. The label is
+  placed only if it fits the inscribed circle (with tolerance).
+* **Street names:**
+  1. Segments with the same name are joined into long chains (`join_lines`, endpoints matched within u).
+  2. Chains are processed longest first per road class; font sizes are 1.1/1.0/0.88/0.8/0.75 × base.
+  3. Candidate label centers: the middle of the chain, or evenly repeated every
+     `size × 40 / density` along long chains.
+  4. **Glyph layout along the line:** glyph advances give each glyph's center arc-length s_i; the
+     position comes from `np.interp` over the cumulative length; the tangent is the chord between
+     s_i ± w_i/2. If the text would run right to left (mean tangent x < 0), the chain is reversed.
+     A candidate is rejected if consecutive glyph angles differ by more than 0.5 rad or the total
+     turning exceeds 1.3 rad. The glyph origin is `center − t × w/2 + n × cap/2`, which centers the
+     text vertically on the line.
+* **Rivers:** like streets, in italic and the water label color, with wider spacing.
+
+### 6.7 Map furniture
+
+[`render/frames.py`](../render/frames.py), [`render/overlays.py`](../render/overlays.py):
+
+* **Graticule:** a "nice" step from 0.0002° to 5° chosen for about 5 lines across the map; the grid
+  adds fifths as fine lines.
+* **Frames:**
+  * *line* and *double*
+  * *ticks:* antique; a band with alternating dark segments at fifths of the graticule step and
+    degree labels in the margin
+  * *blueprint:* outer and inner rectangles, coordinate ticks and labels in Menlo, registration
+    crosses in the corners
+* **Compass:** an arrow (two-tone triangle with an N) or a rose (8 two-tone points, two rings,
+  5° ticks, N/E/S/W).
+* **Scale bar:** a "nice" length (5 m … 100 km) closest to 18 % of the map width, four alternating
+  segments on a semi-transparent plate.
+* **Titles** (`title.position`):
+  * *band:* letter-spaced text under the map with a subtitle
+  * *overlay:* a gradient fade over the bottom 24 % of the map
+  * *cartouche:* an ornamented box
+  * *block:* a technical title block with coordinates, scale at 300 dpi, width and date
+
+  `_fit_font` shrinks the title in 10 % steps until it fits. The subtitle placeholders are
+  `{coords}`, `{dms}`, `{date}`, `{scale}` and `{width}`.
+* **Attribution:** "© OpenStreetMap contributors" is always drawn unless switched off.
+
+---
+
+## 7. Style system and artistic effects
+
+### 7.1 Style parameters
+
+[`render/style.py`](../render/style.py) defines a **flat schema** of 121 `Param`s (key, kind, label,
+default, group, range, choices, help) in 10 groups. A style is a flat dict such as
+`{"water.fill": "#aad3df", "fx.paper": 0.4, …}`.
+
+* `resolve(params)` overlays a dict on the schema defaults. Saved styles store **only the differences**
+  from the defaults, so new parameters added later get sensible values in old files.
+* The GUI's style editor is generated from the schema: colors use `color_edit4`, floats use sliders
+  (logarithmic where flagged), and there are combos, checkboxes and a searchable font list. Nothing is
+  hand-written per parameter.
+* The 9 presets are dicts of overrides (`_preset(...)` checks that every key exists).
+  User styles are JSON files in the config folder.
+* Colors are `#rrggbb` or `#rrggbbaa` strings; an alpha of 0 disables a fill or stroke.
+
+### 7.2 Hand-drawn wobble and sketch passes
+
+* **Wobble:** `skia.DiscretePathEffect.Make(segLength = max(3, 7u), deviation = fx.wobble × 1.6u, seed)`
+  chops paths into short segments and displaces the vertices randomly. It applies to strokes and fills;
+  each layer uses its own seed offset.
+* **Sketch passes** (`fx.sketch_passes`): every stroke is drawn N times with different wobble seeds;
+  the first pass at 75 % alpha, the others at 45 % alpha and 80 % width. Overlapping jittered lines
+  look like pencil work.
+
+### 7.3 Patterns: hatch, crosshatch, waves, dots, stipple
+
+[`render/fx.py`](../render/fx.py) `pattern_shader()` builds a small **tile image** and uses it as a
+repeating `skia.Shader` with a local matrix, so patterns cost one shader fill instead of thousands
+of lines:
+
+* **hatch:** a tile with one horizontal line, rendered at 4× resolution, scaled by 1/4 and rotated
+  by the hatch angle in the local matrix (any angle stays seamless).
+* **crosshatch:** two hatch shaders at ±angle, the second 10 % wider spaced.
+* **waves:** one sine period per 3 × spacing-wide tile.
+* **dots:** two staggered dots per tile.
+* **stipple:** random dots in a tile of max(64, 16 × spacing) px (seeded).
+
+The path is filled with the shader paint (optionally with wobble), so patterns are clipped exactly to
+the features.
+
+### 7.4 Watercolor washes
+
+`watercolor_wash()` turns a hard coverage mask into a pigment layer. All noise fields come from a
+shared `WatercolorContext` (one per render), so washes behave like one sheet of paper:
+
+1. **Mask:** the layer path is rasterized into an A8 skia surface, giving a float coverage `m` in [0, 1].
+2. **Displacement:** `cv2.remap` warps the mask by two low-frequency noise fields (feature size
+   60u) with amplitude `bleed × 1.2u`. Edges wander organically.
+3. **Bleed:** Gaussian blur with σ = max(0.6, bleed × 0.6u).
+4. **Noisy threshold:** `m2 = clip((blur − 0.5 + 0.18 × blotch) × 4 + 0.5)`, where `blotch` is fractal
+   noise at 30u, shifted per layer. This gives the irregular, granulating outline of a wet wash.
+   A light blur (0.7u) anti-aliases it.
+5. **Edge darkening:** pigment collects at the drying edge: `rim = clip(m2 − blur(m2, 6u)) × 2.2`.
+6. **Density:** `d = m2 × (0.62 + 0.28 × blotch + 0.10 × fine) + rim × edge × 0.9`, times the color
+   alpha and `fx.watercolor`; `fine` is noise at 5u.
+7. **Composite:** the layer image is the pigment color premultiplied by `d`, drawn with
+   **`BlendMode.kMultiply`**. With premultiplied source `(c × d, d)`, multiply gives
+   `dst × (1 − d × (1 − c))`: subtractive glazing like real watercolor, where overlapping washes darken.
+
+Buildings use 45 % of the bleed so small houses stay recognizable. Roads are drawn afterwards as light
+lines with a faint ink casing (masking-fluid look). Each wash is a full-image numpy pipeline, so
+watercolor cost grows with the number of washed layers × pixels ([§10](#10-performance)).
+
+### 7.5 Waterlines (antique engraving)
+
+`waterlines()` draws lines inside water parallel to the shore, fading toward open water:
+
+```text
+d         = cv2.distanceTransform(water_mask)          # distance to the shore in pixels
+k         = d / spacing
+nearest   = round(k)                                   # index of the nearest line
+dist_line = |k − nearest| × spacing                    # distance to that line in pixels
+alpha     = clip(width/2 + 0.5 − dist_line, 0, 1)      # anti-aliased line profile
+          × [1 ≤ nearest ≤ n] × clip(1 − (nearest−1)/n, 0.15, 1)
+```
+
+Because the distance transform also runs around bridge piers and islands, concentric rings appear
+there automatically, as on engraved maps.
+
+### 7.6 Tree symbols
+
+With the green pattern `trees`, forest and park masks are sampled on a jittered hex-like grid
+(spacing `pattern_spacing × u × auto`, 1.7× sparser in parks). Points inside the mask get a canopy
+circle (radius 0.33 × spacing × U(0.75, 1.2)) in a darker shade of the forest color, an ink outline
+with slight wobble, and a short trunk.
+
+### 7.7 Finishing pass
+
+`fx.finish()` works on the whole RGBA image as float32 numpy arrays, in this order:
+
+| Effect | Algorithm |
+|---|---|
+| Saturation | Mix with luma: `L + (rgb − L) × sat`, L = 0.299R + 0.587G + 0.114B |
+| Sepia | Classic sepia matrix, blended by `fx.sepia` |
+| Paper | Multiply by `1 − paper × (0.035 × tooth + 0.03 × fibers + 0.05 × mottling)`. **Tooth** is Gaussian noise blurred by 0.6u and normalized; **fibers** is noise at 3u; **mottling** is 4-octave noise at 80u |
+| Stains | Noise at 140u thresholded: `spots = clip((n − 0.35) × 3)`, `rim = spots − blur(spots, 8u)`, darkening toward a brown stain color. **Foxing**: random points blurred into small brown spots |
+| Vignette | Radial `clip((r − 0.45)/0.55)^1.6 × strength`, modulated by noise when stains are on, multiplied with the vignette color |
+| Grain | Gaussian noise blurred by 0.5u, ±3.5 % × grain, added |
+
+### 7.8 Noise
+
+`value_noise(h, w, scale, rng, octaves)` sums octaves of **bicubically upsampled random lattices**:
+a `(h/s + 3) × (w/s + 3)` grid of normal-distributed values is enlarged with `cv2.resize(INTER_CUBIC)`
+and randomly offset. The scale halves and the amplitude decays (persistence 0.5) per octave. This is
+fast (one small random array and one resize per octave) and smooth enough for paper and pigment effects.
+
+---
+
+## 8. GUI implementation and controls
+
+### 8.1 Frame loop and state
+
+`App` ([`gui/app.py`](../gui/app.py)) holds the state; `WindowMixin` ([`gui/window.py`](../gui/window.py))
+builds the window around it. Hello ImGui calls these callbacks every frame:
+
+* `show_gui` → **`pre_frame()`**:
+  1. delete textures released in the previous frame (GL calls must happen in the GL thread);
+  2. process engine events (progress, stats, done → upload the texture);
+  3. poll file dialogs;
+  4. **auto-render**;
+  5. global shortcuts (R, Shift+R, Cmd+S/O/E).
+* `show_menus`, `show_status`, and one `gui_function` per dockable window (only visible ones are called).
+
+**Auto-render** compares **signatures**: SHA-1 over region, layers, style, output size, preview scale
+and the data version. A change resets a 0.3 s debounce timer; when the signature is stable, differs from
+the last rendered one and has not been requested yet, `request_render()` collects the cached files,
+asks the DataManager for missing groups and sends a render command. Renders start with whatever groups
+are already cached, and a new data version re-renders when downloads finish.
+
+**Docking layout:** `_layout()` defines four splits of the main dock space (bottom 20 %, left 21 %,
+right 25 %, left-bottom 42 %) and the dockable windows: Region and Layers (left, tabbed), Output
+(bottom left), Map and Region Picker (center, tabbed), Style (right), Projects and Log (bottom), plus
+the hidden *Dear ImGui Demo* and *ImPlot Demo*. **The first window added to a dock space becomes its
+active tab.** Hello ImGui saves the user's arrangement to `layout.ini`; *View → Restore Layout*
+returns to the code-defined layout.
+
+### 8.2 Map view
+
+[`gui/map_view.py`](../gui/map_view.py). The rendered image is a texture drawn with
+`ImDrawList.add_image` inside a child window that has **native scrollbars**:
+
+* **Units:** `zoom` = screen points per *document* pixel, where the document is the final output size.
+  A preview rendered at 50 % is stretched over the same document, so the view does not jump when the
+  full-resolution image arrives. "100 %" means one output pixel per **physical** pixel (zoom = 1/framebuffer
+  scale; 0.5 pt on Retina).
+* **Scrolling:** before `begin_child`, `set_next_window_content_size(image size × zoom + padding)` and,
+  when the program changed it, `set_next_window_scroll()`. Scroll changes from scrollbar dragging are
+  read back each frame. `no_scroll_with_mouse` disables ImGui's own (coarse) wheel scrolling.
+* **Anchored zoom:** zooming keeps the document point under the cursor fixed:
+  `scroll = window_pos + offset(z) + anchor_doc × z − anchor_screen`, clamped to the scroll range.
+  The zoom animates in log space, `z ← exp(log z + (log target − log z)(1 − e^(−16 dt)))`, which feels
+  equally fast at every magnification.
+* **Input** on an invisible button covering the visible area (so scrollbars stay usable):
+  * two-finger scroll: `io.mouse_wheel` and `io.mouse_wheel_h` pan by 42 pt per unit (× pan speed)
+  * Cmd/Ctrl + scroll (or the *wheel zooms* setting): zoom by 1.18^units
+  * drag with the left or middle button: pan
+  * double-click: × 2; with Alt: ÷ 2
+  * keys: F/0 fit, 1 actual pixels, +/− zoom, arrows pan
+* **Rendering quality:** the texture has mipmaps (`GL_LINEAR_MIPMAP_LINEAR`) for clean zoom-out; it
+  switches to `GL_NEAREST` above 300 % to show crisp pixels. Images larger than `GL_MAX_TEXTURE_SIZE`
+  (16384 on Apple Silicon) are downscaled for display only.
+* **HUD:** progress plate and bar (busy data or render), and an "outdated" badge when auto-render is
+  off. The status bar shows the cursor's lat/lon (computed by inverting the `MapFrame` of the
+  displayed image) and the zoom.
+
+### 8.3 Region picker
+
+[`gui/region_picker.py`](../gui/region_picker.py) is a small slippy map:
+
+* **World coordinates:** normalized Web Mercator x, y ∈ [0, 1]. `scale = 256 × 2^z` points per world
+  unit, with fractional, animated `z`.
+* **Tile level:** `tz = round(z + log2(framebuffer_scale) − 0.2)`, so tiles map about 1:1 to
+  physical pixels on Retina displays. Missing tiles are requested; meanwhile the nearest cached
+  **parent tile** (up to 5 levels up) is drawn with the matching UV sub-rectangle, so zooming never
+  shows blank areas. At most 8 decoded tiles are uploaded per frame. GL textures live in an LRU of 500
+  (evicted textures are released).
+* **TileManager:** 2 download threads, tiles requested only while visible (`wanted` set), disk cache
+  `tiles/<server>/<z>/<x>/<y>.png` reused for 30 days, failures retried after 30 s.
+* **Region rectangle:** the region's bbox for the current output aspect, with the outside dimmed,
+  corner handles and the name.
+* **Interactions:**
+  * drag inside the rectangle: move it
+  * drag a corner: resize it (the opposite corner stays fixed, the aspect is locked)
+  * Shift-drag or right-drag: draw a new rectangle
+  * double-click: re-center the region
+  * otherwise drag or scroll to pan, Cmd/Ctrl + scroll to zoom
+
+  Region width in km is derived from the world-space width: `Δx × 2πR × cos(lat)`.
+
+### 8.4 Panels, dialogs and textures
+
+* **Panels** ([`gui/panels/`](../gui/panels/)) are small classes with a `gui()` method, called only
+  when visible. They mutate `app.project` directly and call change hooks; there is no
+  observer/event system, because the signature check notices every change.
+* **File dialogs** use portable-file-dialogs objects (`pfd.save_file`, `open_file`, `select_folder`).
+  They run asynchronously; the app keeps `(dialog, callback)` pairs and polls `ready(0)` every frame.
+* **Textures** ([`gui/texture.py`](../gui/texture.py)): `glTexImage2D` with `GL_RGBA8` from `uint8`
+  RGBA, `glGenerateMipmap`; deletion is deferred to the next frame's `collect_garbage()`.
+* **Idling:** Hello ImGui lowers the frame rate to 12 FPS when nothing happens; input events wake it.
+
+---
+
+## 9. Projects and persistence
+
+### 9.1 Project folders
+
+A project is a folder `<projects_dir>/<slug(name)>/` ([`project.py`](../project.py)):
+
+| File | Content |
+|---|---|
+| `project.json` | Settings (below) |
+| `render.png` | The last displayed render (preview or full resolution), loaded instantly when the project opens |
+| `thumb.jpg` | Gallery thumbnail, max 360 px, JPEG quality 88 |
+
+`project.json` (format 1), abbreviated real example:
+
+```json
+{
+  "format": 1,
+  "app": "RenderOSM",
+  "name": "Bonn Blueprint",
+  "created": "2026-11-14T11:43:20",
+  "modified": "2026-11-14T11:43:20",
+  "region": {"center_lat": 50.734, "center_lon": 7.1, "width_km": 2.5, "name": "Bonn"},
+  "layers": {"sea": true, "water": true, "buildings": true, "trees": false, "...": "..."},
+  "style_name": "Blueprint",
+  "style": {"background": "#1c4f86", "line_scale": 0.8, "frame.style": "blueprint", "...": "..."},
+  "output": {"width": 1200, "height": 1500, "dpi": 300}
+}
+```
+
+* **`layers`**: every layer key with its on/off state. On load, unknown keys are ignored and missing
+  keys get their defaults.
+* **`style`**: only the parameters that differ from the schema defaults (the Blueprint example has 76
+  entries). On load, `resolve()` overlays them on the current defaults. `style_name` names the preset
+  or user style the project was based on; *Reset* in the style panel restores that base.
+* **No OSM data is stored.** Reopening a project uses the shared cache, or downloads or extracts the
+  data again. The region, layers and style fully determine the map, given the same OSM data.
+* **Saving:** *Save* writes into the project's folder (or a new slugged folder; `_2`, `_3`, … if
+  taken); *Save as new* always creates a new folder.
+* **Loading:** `load_project()` reads `project.json` and `render.png`. The view shows the stored
+  image immediately and the app marks its signature as rendered, so it does not re-render
+  until something changes. The gallery lists project folders sorted by `modified`.
+
+### 9.2 Other persisted state
+
+Locations on macOS; `RENDER_OSM_HOME=<dir>` moves everything under `<dir>/{config,cache,projects}`.
+
+| What | Where | Format |
+|---|---|---|
+| App settings | `~/Library/Application Support/RenderOSM/settings.json` | `AppSettings` fields: projects folder, Overpass server, tile server, wheel/zoom/pan behaviour, auto-render, auto-fetch, preview scale, recent projects, data source, PBF files |
+| Session | `…/RenderOSM/session.json` | The current project (same format as `project.json`) plus its folder; restored at start |
+| User styles | `…/RenderOSM/styles/<name>.json` | `{"name", "description", "params": {diffs}}` |
+| PBF folder | `…/RenderOSM/pbf/` and `<repo>/downloads/` | Searched for `*.pbf` at start |
+| Window layout | `~/Library/Application Support/RenderOSM/layout.ini` | Hello ImGui / Dear ImGui ini (window geometry, docking, visibility, theme) |
+| OSM data cache | `~/Library/Caches/RenderOSM/overpass/<group>__<s>_<w>_<n>_<e>.json` (+ `.v3.pkl`) | Overpass JSON per group, pickled `LayerGeo` dicts |
+| Tile cache | `~/Library/Caches/RenderOSM/tiles/<server>/<z>/<x>/<y>.png` | Raw tiles |
+
+Exports are written by the engine with Pillow, including DPI metadata (PNG `compress_level=4`, JPEG
+quality 94).
+
+---
+
+## 10. Performance
+
+All numbers were measured on Apple Silicon (macOS 15, Python 3.14) with the central Köln data set
+(222 k features, 1.67 M coordinates).
+
+### 10.1 Data loading
+
+| Step | Time | Notes |
+|---|---:|---|
+| Overpass download | seconds to many minutes | Server load dominates (7 min with retries, or failure, observed) |
+| PBF extraction (225 MB file, padded area) | ≈ 60 s | Once per area; Python iteration over ~4.2 M filtered objects |
+| JSON parse, all groups (97 MB) | 4.5 s | Buildings alone: 3.4 s for 65 MB. Once per cache file |
+| Pickle cache load, all groups | 0.02 s | Every later load |
+| Engine's in-memory LRU | 0 s | Re-renders reuse parsed data |
+
+### 10.2 Render time per stage
+
+Seconds; 1500 × 1125 is the default 50 % preview of a 3000 × 2250 output.
+
+| Style, size | Land use | Greens | Water | Buildings | Roads & rail | Labels | Finishing | **Total** |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Cartographic 1500×1125 | 0.00 | 0.01 | 0.00 | 0.20 | 0.10 | 0.50 | 0.00 | **0.83** |
+| Vintage 1500×1125 | 0.00 | 0.03 | 0.05 | 0.21 | 0.12 | 0.44 | 0.38 | **1.24** |
+| Watercolor 1500×1125 | 0.11 | 0.34 | 0.10 | 0.36 | 0.10 | 0.44 | 0.20 | **1.65** |
+| Neon Night 1500×1125 | 0.00 | 0.01 | 0.01 | 0.17 | 0.32 | 0.50 | 0.17 | **1.17** |
+| Vintage 3000×2250 (full) | 0.00 | 0.07 | 0.22 | 0.42 | 0.19 | 0.45 | 1.44 | **2.80** |
+
+### 10.3 Where the CPU time goes
+
+* **Labels (≈ 0.45–0.5 s, independent of resolution)** are the largest Python-bound stage. The profile
+  shows street chain joining (`join_lines`, endpoint keys with `round()`, ~100 k calls), glyph layout
+  (`along`, `_layout_along`, `_finish_along`, ~2–3 k candidates) and numpy overhead on many tiny arrays.
+* **Finishing (scales with pixels)**: 0.38 s at 1.7 MP and 1.44 s at 6.75 MP for Vintage. This is
+  numpy array arithmetic (several full-image float32 temporaries) plus noise generation; it dominates
+  full-resolution exports of textured styles.
+* **skia rasterization** is only ~0.12–0.23 s of `drawPath` per preview render, plus ~0.05 s for text blobs.
+* **Watercolor** adds ~0.5 s per preview: 15 full-image washes, each with remap, three blurs and
+  numpy math (~0.1 s of Gaussian blurs and ~0.11 s of premultiplication alone).
+* Profiler split for Vintage at 1500 × 1125: 0.58 s inside native functions vs 0.91 s attributed to
+  Python functions. cProfile counts numpy operator arithmetic (e.g. `f * shade`) as self-time of the
+  calling Python function, so most of `fx.finish` (0.27 s) is really native numpy work. The genuinely
+  interpreted part is mainly label placement and per-feature loops.
+
+### 10.4 GUI frame cost
+
+Measured over 600 frames with the Region, Map, Style, Output and Projects windows visible:
+**≈ 0.8 ms of Python per frame**, against an 8.3 ms budget at 120 FPS. The largest part is the Region
+panel at 0.42 ms, because it re-reads the PBF header each frame to check coverage (see §12). The map
+view, including the HUD, costs 0.11 ms. Pan and zoom are pure GPU texture placement, so they stay
+smooth regardless of image size.
+
+### 10.5 Memory
+
+* The engine holds parsed layers (`float64` coordinates: ~27 MB for 1.67 M points plus offsets) and up
+  to 40 cached group files.
+* A 3000 × 2250 RGBA image is 27 MB; the finishing pass creates several float32 copies (27–81 MB each).
+* Watercolor allocates 6 full-image float32 noise and coordinate fields (≈ 160 MB at 6.75 MP). Very
+  large posters (> 40 MP) need several GB, and the Output panel warns about them.
+
+---
+
+## 11. Testing and verification
+
+There is no unit test suite yet; verification so far has been end to end:
+
+* **Headless renders** via the CLI or `Renderer` directly; output images were inspected visually for
+  all styles and several regions (`examples/`).
+* **Pixel-identical regression check:** after the module split, renders were compared with
+  pre-refactor renders (`max diff = 0`). Rendering is deterministic: all randomness is seeded from `seed`.
+* **GUI screenshots:** `python main.py --frames N --screenshot out.png` runs N frames, exits and saves
+  the window via `hello_imgui.final_app_window_screenshot()`. For specific states, a script subclasses
+  `App`, drives it in `pre_frame()` (apply a style, search, focus a tab, zoom) and exits once rendered.
+* **Engine protocol test:** two renders in a row (the first is coalesced away), an export with DPI
+  metadata, and Nominatim search.
+* Use `RENDER_OSM_HOME` to isolate test data. Scripts that start the engine must be files with an
+  `if __name__ == "__main__"` guard: spawn re-imports the main module, which fails for stdin scripts.
+
+Good next steps are pytest tests for `parse.assemble_rings`, `pathutil.path_from_parts`, `MapFrame`,
+`page_layout`, the label glyph layout and golden-image comparisons per style on a small fixture data set.
+
+---
+
+## 12. Known limitations and future work
+
+**Known limitations**
+
+* **Sea fill untested on real data:** the available PBF has no coastline and Overpass was unavailable.
+  Test with a coastal Geofabrik extract (e.g. a Dutch or Italian province).
+* **No pinch-to-zoom:** GLFW does not deliver macOS magnify gestures. Cmd/Ctrl + two-finger scroll is
+  the zoom gesture.
+* **Overpass reliability** is outside our control; the app degrades gracefully, but large areas need PBFs.
+* **Cancellation granularity:** a superseded render stops only at the next stage boundary (up to
+  ~0.5 s of wasted work).
+* **Hand interactions** (trackpad feel, picker dragging, file dialogs) were verified only through
+  automated runs and screenshots so far.
+
+**Performance ideas** (by expected gain)
+
+1. **Labels:** cache joined street chains and glyph metrics per (data, layout); vectorize chain
+   joining; avoid `round()` keys (use integer arrays and `np.unique`). Could save ~0.3–0.4 s per render.
+2. **Finishing:** compute in `float16` or at half resolution for low-frequency terms (mottling, stains,
+   vignette are smooth); reuse paper textures between renders of the same size.
+3. **Watercolor:** process each wash only inside the bounding box of its mask (most layers cover a
+   fraction of the image); share blurs between layers.
+4. **Region panel:** compute `covers` from the cached coverage instead of re-reading the PBF header
+   every frame.
+5. **Parsing:** convert JSON geometry with `np.fromiter` over flattened values, or store parsed groups
+   directly from the PBF extractor (skip the JSON round trip).
+6. **PBF extraction:** pre-cut the area with the `osmium` command-line tool (`osmium extract -b`, seconds)
+   when it is installed, then run the existing scan on the small file.
+7. **Parallel rendering:** render the finishing pass in horizontal bands across a process pool, or
+   overlap data loading with rendering.
+
+**Feature ideas**
+
+* Vector export (SVG/PDF via `skia.SVGCanvas` / `skia.PDF`) for the purely vector styles.
+* More styles (e.g. Japanese ink, mid-century screen print), style thumbnails in the preset combo.
+* Rotated maps, custom paper sizes with bleed, multiple map insets.
+* Label refinements: avoid labels over buildings in poster styles, curved area labels, better
+  multi-line place names.
+* Undo/redo for style edits (the signature dicts already capture full state).
+* Packaging: a standalone app bundle (PyInstaller or Briefcase).
