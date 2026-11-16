@@ -3,19 +3,7 @@
 Changes in each release of Render OSM, newest first. For how things work inside, see
 [DESIGN.md](DESIGN.md).
 
-## 0.3.0
-
-### Ready for selling prints
-
-* **Bundled fonts:** the styles now use nine fonts that come with the app, free look-alikes of the
-  macOS fonts they were designed with (for example Libre Baskerville for Baskerville, Jost for
-  Futura). All are under the SIL Open Font License, which allows commercial use of what you make
-  with them, and they look the same on every computer. The font picker lists them first; fonts
-  installed on your computer are still available below them. See `render/fonts/README.md`.
-* **Complete OpenStreetMap credit:** maps now read *© OpenStreetMap contributors ·
-  openstreetmap.org/copyright*, which also points to the data license (ODbL) as it requires.
-* **Export check:** exporting a map with the credit switched off asks first: add the credit, export
-  without it (when you credit OpenStreetMap next to the image yourself), or cancel.
+## 0.3.1
 
 ### Exporting, previews and offline data
 
@@ -34,10 +22,27 @@ Changes in each release of Render OSM, newest first. For how things work inside,
   download. *Load missing data* uses it first as well. The delete confirmation tells you whether the
   open project has such an offline copy.
 
-### Upgrading from 0.2.0
+### Upgrading from 0.3.0
 
 * Projects saved before 0.2.0, or saved while the *with map data* option was off, have no offline
   copy of their map data. Save them once (with *with map data* on) to add it.
+
+## 0.3.0
+
+### Ready for selling prints
+
+* **Bundled fonts:** the styles now use nine fonts that come with the app, free look-alikes of the
+  macOS fonts they were designed with (for example Libre Baskerville for Baskerville, Jost for
+  Futura). All are under the SIL Open Font License, which allows commercial use of what you make
+  with them, and they look the same on every computer. The font picker lists them first; fonts
+  installed on your computer are still available below them. See `render/fonts/README.md`.
+* **Complete OpenStreetMap credit:** maps now read *© OpenStreetMap contributors ·
+  openstreetmap.org/copyright*, which also points to the data license (ODbL) as it requires.
+* **Export check:** exporting a map with the credit switched off asks first: add the credit, export
+  without it (when you credit OpenStreetMap next to the image yourself), or cancel.
+
+### Upgrading from 0.2.0
+
 * Projects and saved styles from 0.2.0 or earlier switch to the bundled fonts when they are opened
   (Vintage text becomes slightly smaller, so it keeps its size on the map). A font you pick from the
   installed fonts afterwards stays as chosen.
