@@ -89,6 +89,10 @@ class App(WindowMixin):
         self._frames = frames
         self._pending = None
         self._export_pending = None
+        # automatic region names: last seen region key, when it last changed, last key looked up
+        self._name_key = self._named_key = self._region_key()
+        self._name_change = 0.0
+        self._name_retry_key = None
 
     # ======================================================================================== session
     def _load_session(self) -> Project:
@@ -196,7 +200,9 @@ class App(WindowMixin):
             wkm = haversine_m(place.lat, w, place.lat, e) / 1000.0
             r.width_km = max(0.4, min(30.0, wkm))
         r.name = place.name.split(",")[0].strip()
+        r.name_auto = True
         self.on_region_changed(reframe=True)
+        self.mark_region_named()  # the searched name is the best name for this spot
         log(f"Region: {place.name}")
 
     def region_from_view(self):
@@ -240,6 +246,47 @@ class App(WindowMixin):
         # coming from the Map view, move the picker to the new region; from the picker, keep its view
         self.on_region_changed(reframe=source == "Map view")
         log(f"Region set from the {source}: {r.width_km:.2f} km wide")
+
+    # ======================================================================================== region names
+    def _region_key(self) -> tuple:
+        r = self.project.region
+        return round(r.center_lat, 4), round(r.center_lon, 4), round(r.width_km, 2)
+
+    def mark_region_named(self):
+        """The current name fits the current region (preset, search, loaded project): no lookup."""
+        self._name_key = self._named_key = self._region_key()
+
+    def request_region_name(self):
+        """Look up a name for the region on the next opportunity (e.g. after the field was cleared)."""
+        self._named_key = None
+
+    def _auto_name(self):
+        """Keep an automatic region name in sync with the region's location.
+
+        When the region has not moved for 1.2 s, ask Nominatim (reverse geocoding) for a place name.
+        Names the user typed are never replaced. The project name follows too while it still equals
+        the old region name (i.e. it was never renamed by the user)."""
+        r = self.project.region
+        key = self._region_key()
+        if key != self._name_key:
+            self._name_key, self._name_change = key, time.time()
+        res = self.search.named
+        if res is not None:
+            self.search.named = None
+            rkey, name = res
+            if name is None and rkey == key and self._name_retry_key != key:
+                # lookup failed (offline, server busy): retry once for this position, politely later
+                self._name_retry_key, self._named_key = key, None
+                self._name_change = time.time() + 10.0
+            if name and r.name_auto and rkey == key and name != r.name:
+                old, r.name = r.name, name
+                if not self.project.name or self.project.name == old:
+                    self.project.name = name
+                log(f"Region name: {name}")
+        # debounce: one lookup per settled position, not one per frame while dragging
+        if r.name_auto and key != self._named_key and time.time() - self._name_change > 1.2:
+            if self.search.reverse(key, r.center_lat, r.center_lon, r.width_km):
+                self._named_key = key
 
     # ======================================================================================== styles
     def style_base(self) -> dict:
@@ -461,6 +508,7 @@ class App(WindowMixin):
             log(f"Could not open project: {ex}", error=True)
             return
         self.project = p
+        self.mark_region_named()  # keep the saved name until the user moves the region
         self.settings.add_recent(str(folder))
         if img_path is not None:
             img = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
@@ -505,6 +553,7 @@ class App(WindowMixin):
         texture.collect_garbage()
         self._process_engine()
         self._poll_dialogs()
+        self._auto_name()
         self._auto_render()
         self._shortcuts()
         self._frame += 1

@@ -43,15 +43,18 @@ class Region:
     center_lon: float = 14.4180
     width_km: float = 2.5
     name: str = "Prague"
+    # The name is the map's default title. Automatic names follow the region (place lookup when it
+    # moves); a name the user typed stays fixed. Files without this key load as automatic.
+    name_auto: bool = True
 
     def to_dict(self) -> dict:
         return {"center_lat": self.center_lat, "center_lon": self.center_lon,
-                "width_km": self.width_km, "name": self.name}
+                "width_km": self.width_km, "name": self.name, "name_auto": self.name_auto}
 
     @classmethod
     def from_dict(cls, d: dict) -> "Region":
         r = cls()
-        for k in ("center_lat", "center_lon", "width_km", "name"):
+        for k in ("center_lat", "center_lon", "width_km", "name", "name_auto"):
             if k in d:
                 setattr(r, k, type(getattr(r, k))(d[k]))
         return r

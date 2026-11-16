@@ -55,12 +55,23 @@ class RegionPanel:
             for name, lat, lon, w in REGION_PRESETS:
                 if imgui.selectable(name, False)[0]:
                     r.center_lat, r.center_lon, r.width_km = lat, lon, w
-                    r.name = name.split(" – ")[0]
+                    r.name, r.name_auto = name.split(" – ")[0], True
                     app.on_region_changed(reframe=True)
+                    app.mark_region_named()
             imgui.end_combo()
         changed = False
         imgui.set_next_item_width(-em(5))
         c, r.name = imgui.input_text("Name", r.name)
+        if c:
+            # A typed name stays fixed; clearing the field makes the name automatic again.
+            r.name_auto = not r.name.strip()
+            if r.name_auto:
+                app.request_region_name()
+        if imgui.is_item_hovered():
+            imgui.set_tooltip("Region name: the map's default title and the name of new projects.\n"
+                              + ("Automatic: follows the region's location when you move it.\n"
+                                 "Type a name to keep it fixed." if r.name_auto else
+                                 "Fixed (typed by you). Clear the field to name the region automatically."))
         changed |= c
         imgui.set_next_item_width(-em(5))
         c, lat = imgui.input_double("Latitude", r.center_lat, 0.0005, 0.01, "%.5f")

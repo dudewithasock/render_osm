@@ -228,11 +228,18 @@ class GeoSearch:
     """Place search with Nominatim (forward geocoding), one request at a time in a thread."""
     URL = "https://nominatim.openstreetmap.org/search"
 
+    REVERSE_URL = "https://nominatim.openstreetmap.org/reverse"
+
     def __init__(self):
         self.results: list[Place] = []
         self.busy = False
         self.error = ""
         self._last = 0.0
+        # reverse geocoding (region names): result slot polled by the GUI, cache, busy flag
+        self.named: tuple | None = None
+        self._names: dict = {}
+        self._rev_busy = False
+        self._lock = threading.Lock()  # search and reverse share the 1 request/second budget
 
     def search(self, text: str):
         if self.busy or not text.strip():
@@ -240,12 +247,17 @@ class GeoSearch:
         self.busy, self.error = True, ""
         threading.Thread(target=self._run, args=(text.strip(),), daemon=True).start()
 
-    def _run(self, text):
-        try:
-            wait = 1.1 - (time.time() - self._last)  # Nominatim policy: max 1 request / second
+    def _throttle(self):
+        """Nominatim policy: at most one request per second (shared by search and reverse lookups)."""
+        with self._lock:
+            wait = 1.1 - (time.time() - self._last)
             if wait > 0:
                 time.sleep(wait)
             self._last = time.time()
+
+    def _run(self, text):
+        try:
+            self._throttle()
             r = requests.get(self.URL, params={"q": text, "format": "jsonv2", "limit": 10},
                              headers={"User-Agent": USER_AGENT}, timeout=15)
             r.raise_for_status()
@@ -262,6 +274,50 @@ class GeoSearch:
             self.error = f"Search failed: {ex}"
         finally:
             self.busy = False
+
+    # ------------------------------------------------------------------ reverse geocoding
+    def reverse(self, key, lat: float, lon: float, width_km: float) -> bool:
+        """Look up a name for a region center in the background; the result lands in `named`.
+
+        Returns False if a lookup is still running (the caller simply tries again later)."""
+        if key in self._names:
+            self.named = (key, self._names[key])
+            return True
+        if self._rev_busy:
+            return False
+        self._rev_busy = True
+        threading.Thread(target=self._run_reverse, args=(key, lat, lon, width_km), daemon=True).start()
+        return True
+
+    def _run_reverse(self, key, lat, lon, width_km):
+        try:
+            self._throttle()
+            # zoom 16 returns the full address hierarchy (neighbourhood ... city) for the point;
+            # no Accept-Language header, so names come in the local language like the map labels
+            r = requests.get(self.REVERSE_URL, params={"lat": f"{lat:.6f}", "lon": f"{lon:.6f}",
+                                                       "format": "jsonv2", "zoom": 16},
+                             headers={"User-Agent": USER_AGENT}, timeout=15)
+            r.raise_for_status()
+            d = r.json()
+            name = pick_place_name(d.get("address") or {}, width_km) or d.get("name") or ""
+            self._names[key] = name
+            self.named = (key, name)
+        except Exception:  # noqa: BLE001 - offline or server busy: keep the current name
+            self.named = (key, None)  # None = failed (not cached; the GUI may retry), "" = no name found
+        finally:
+            self._rev_busy = False
+
+
+def pick_place_name(addr: dict, width_km: float) -> str:
+    """A title-worthy name from a Nominatim address: the city or town for normal regions, the
+    quarter or district for very small ones (a 1 km map of a city center is about its quarter)."""
+    town = ("city", "town", "village", "municipality")
+    local = ("quarter", "neighbourhood", "suburb", "city_district", "borough", "hamlet")
+    order = local + town if width_km < 1.2 else town + ("suburb", "city_district", "county")
+    for k in order:
+        if addr.get(k):
+            return str(addr[k])
+    return ""
 
 
 # ============================================================================================ tiles

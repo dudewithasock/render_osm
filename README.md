@@ -54,7 +54,7 @@ More: [Blueprint at 100 % zoom with the layer filter](examples/screenshot_layers
 
 | Panel | What it does |
 |---|---|
-| **Region** | Place search (Nominatim), interesting-place presets, center and width, *Use current view* (take the region from the Region Picker or a zoomed Map view), data source, and a "load missing data" control |
+| **Region** | Place search (Nominatim), interesting-place presets, a name that follows the region automatically (unless you type one), center and width, *Use current view* (take the region from the Region Picker or a zoomed Map view), data source, and a "load missing data" control |
 | **Layers** | Feature filter: water, nature, land use, buildings, road classes, rail, points (trees, traffic signs and signals, stops, POIs) and labels, with live feature counts |
 | **Output** | Image size presets (screen, A4/A3/A2 @ 300 dpi, posters), DPI, preview quality, render and export |
 | **Map** | The rendered map: scroll bars, smooth zoom, 100 % = one image pixel per screen pixel |
