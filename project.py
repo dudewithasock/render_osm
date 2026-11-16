@@ -21,7 +21,7 @@ from render import style as S
 PROJECT_FILE = "project.json"
 RENDER_FILE = "render.png"
 THUMB_FILE = "thumb.jpg"
-FORMAT_VERSION = 1  # written into project.json; bump on incompatible changes
+FORMAT_VERSION = 2  # written into project.json; 2: bundled fonts (1: 0.2.0 or earlier, macOS fonts)
 
 # Pixel sizes for common screens and print formats (pixels = inches × dpi).
 SIZE_PRESETS: list[tuple[str, int, int, int]] = [
@@ -94,7 +94,10 @@ class Project:
         lay.update({k: bool(v) for k, v in d.get("layers", {}).items() if k in lay})
         p.layers = lay
         p.style_name = d.get("style_name", "Custom")
-        p.style = S.resolve(d.get("style", {}))
+        style = d.get("style", {})
+        if d.get("format", 1) < 2:  # saved with 0.2.0 or earlier: macOS fonts -> bundled look-alikes
+            style = S.migrate_fonts(style)
+        p.style = S.resolve(style)
         p.output = Output.from_dict(d.get("output", {}))
         p.created = d.get("created", "")
         return p

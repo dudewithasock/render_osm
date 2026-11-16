@@ -179,7 +179,7 @@ def _frame_blueprint(r, rect: skia.Rect, col, fw):
     c.drawRect(outer, stroke(col, fw * 1.6))
     lx, ly, step = graticule(r)
     tick = stroke(col, fw * 0.8)
-    font = make_font("Menlo", 6.0 * u)
+    font = make_font("JetBrains Mono", 6.0 * u)  # bundled (render/fonts)
     p = fill(col)
     for v, x in lx:
         c.drawLine(x, outer.top(), x, rect.top(), tick)

@@ -1,6 +1,6 @@
 # Render OSM: design document
 
-State of version 0.1.0 (branch `initial-release-0.1.0`, November 2026). This document explains how
+State of version 0.3.0 (November 2026). This document explains how
 the application is built and why: the GUI stack, the libraries, the data pipeline, the renderer and
 its artistic effects, persistence, and where the CPU time goes. It is meant for anyone changing the
 code. File references are relative to the repository root.
@@ -48,32 +48,33 @@ Design goals, in priority order:
 | [`config.py`](../config.py) | 140 | App name and version, per-platform folders, `AppSettings` |
 | [`geo.py`](../geo.py) | 151 | Web Mercator projection, `Region`, `MapFrame` (lon/lat to pixels) |
 | [`engine.py`](../engine.py) | 218 | Render worker process and its client (queues, shared memory) |
-| [`project.py`](../project.py) | 219 | Project model, save/load, size and region presets |
-| [`cli.py`](../cli.py) | 104 | Headless rendering |
+| [`project.py`](../project.py) | 222 | Project model, save/load, size and region presets |
+| [`cli.py`](../cli.py) | 109 | Headless rendering |
 | [`osm/layers.py`](../osm/layers.py) | 309 | Layer catalogue, fetch groups, Overpass selectors, tag classification |
 | [`osm/overpass.py`](../osm/overpass.py) | 308 | Overpass client: queries, retries, per-group disk cache |
 | [`osm/pbf.py`](../osm/pbf.py) | 204 | Extraction from local `.osm.pbf` files (pyosmium) |
 | [`osm/bundle.py`](../osm/bundle.py) | 97 | Project data bundles: cropped, gzipped copies of the cache in the project folder |
 | [`osm/cache_info.py`](../osm/cache_info.py) | 123 | Cache scan: downloaded areas, sizes, stale files (Cache tab) |
 | [`osm/parse.py`](../osm/parse.py) | 423 | Overpass-style JSON to numpy layers, multipolygon assembly |
-| [`render/style.py`](../render/style.py) | 505 | Style parameter schema, presets, colors, user styles |
+| [`render/style.py`](../render/style.py) | 537 | Style parameter schema, presets, colors, user styles |
 | [`render/layout.py`](../render/layout.py) | 45 | Page layout (margins, title band), shared by GUI and renderer |
 | [`render/pathutil.py`](../render/pathutil.py) | 123 | Projection, simplification, culling, numpy to skia path |
 | [`render/paint.py`](../render/paint.py) | 30 | Color and paint helpers |
 | [`render/renderer.py`](../render/renderer.py) | 490 | Render pipeline: areas, water, buildings, points, orchestration |
 | [`render/transport.py`](../render/transport.py) | 154 | Roads and railways (mixin of `Renderer`) |
 | [`render/sea.py`](../render/sea.py) | 96 | Sea polygons from coastlines |
-| [`render/labels.py`](../render/labels.py) | 514 | Label placement and text layout |
+| [`render/labels.py`](../render/labels.py) | 547 | Label placement and text layout |
 | [`render/frames.py`](../render/frames.py) | 203 | Coordinate grid and frames |
-| [`render/overlays.py`](../render/overlays.py) | 340 | Compass, scale bar, titles, attribution |
+| [`render/typefaces.py`](../render/typefaces.py) | 74 | Bundled fonts (render/fonts/, SIL OFL): family → files |
+| [`render/overlays.py`](../render/overlays.py) | 356 | Compass, scale bar, titles, attribution |
 | [`render/fx.py`](../render/fx.py) | 341 | Noise, watercolor, waterlines, patterns, finishing pass |
-| [`gui/app.py`](../gui/app.py) | 613 | Application state, render scheduling, styles, projects |
-| [`gui/window.py`](../gui/window.py) | 336 | Window: toolbar, HUD, menus, status bar, dock layout, runner |
+| [`gui/app.py`](../gui/app.py) | 620 | Application state, render scheduling, styles, projects |
+| [`gui/window.py`](../gui/window.py) | 368 | Window: toolbar, HUD, menus, status bar, dock layout, runner |
 | [`gui/map_view.py`](../gui/map_view.py) | 291 | Zoomable, scrollable view of the rendered image |
 | [`gui/region_picker.py`](../gui/region_picker.py) | 439 | Slippy map with the editable region rectangle |
 | [`gui/services.py`](../gui/services.py) | 447 | Data loading, place search, tile loading (background) |
 | [`gui/texture.py`](../gui/texture.py) | 74 | numpy to OpenGL textures |
-| [`gui/panels/`](../gui/panels/) | 973 | Region, Layers, Style, Output, Projects and Cache panels |
+| [`gui/panels/`](../gui/panels/) | 982 | Region, Layers, Style, Output, Projects and Cache panels |
 
 Modules are top-level (flat layout) and run from the repository root; sub-packages use relative
 imports internally and absolute imports (`from render import style`) across packages.
@@ -203,6 +204,9 @@ good choice for form-like tools where a retained widget tree is convenient.
 | stdlib `multiprocessing` | – | Engine and PBF processes (spawn), `Queue`, `Value`, `shared_memory` | Process isolation from the GIL; shared memory avoids pickling large images |
 | stdlib `threading`, `concurrent.futures` | – | Background I/O | I/O releases the GIL |
 
+**Fonts** are not a library dependency: nine SIL Open Font License families from Google Fonts are
+bundled in [`render/fonts/`](../render/fonts/) (§6.6).
+
 Not used, on purpose: shapely/GEOS (geometry is never needed as objects; numpy arrays plus skia
 paths are faster), orjson (optional; `osm/parse.py` uses it when installed).
 
@@ -212,7 +216,7 @@ paths are faster), orjson (optional; `osm/parse.py` uses it when installed).
 |---|---|---|
 | [Overpass API](https://wiki.openstreetmap.org/wiki/Overpass_API) | OSM data fallback | Only enabled groups, one combined query, cached; no `maxsize`, 120 s timeout; 30 s pause after HTTP 429; exponential backoff on 502/503/504; fallback servers. See README "Data sources" |
 | [Geofabrik downloads](https://download.geofabrik.de) | `.osm.pbf` extracts (manual download) | No automatic downloads |
-| [Nominatim](https://operations.osmfoundation.org/policies/nominatim/) | Place search | Only on explicit search; ≥ 1.1 s between requests; identifying User-Agent |
+| [Nominatim](https://operations.osmfoundation.org/policies/nominatim/) | Place search; reverse geocoding for automatic region names | Searches only on request; one reverse lookup after the region has rested for 1.2 s, cached per position; ≥ 1.1 s between requests; identifying User-Agent |
 | [OSM tiles](https://operations.osmfoundation.org/policies/tiles/) / CARTO | Region picker background | Visible tiles only, 2 parallel downloads, disk cache for 30 days, attribution shown |
 
 All HTTP requests send `User-Agent: RenderOSM/<version> (artistic OpenStreetMap renderer; python-requests)`.
@@ -523,8 +527,17 @@ features are dots and transit stops squares, all with a halo outline. These use 
 
 ### 6.6 Text and labels
 
-**Text rendering** uses system fonts via `skia.Typeface.MakeFromName(family, FontStyle)` (macOS
-offers about 300 families; unknown names fall back to the default font). Text is built as
+**Fonts:** the styles use nine families bundled in [`render/fonts/`](../render/fonts/), all under the
+SIL Open Font License (free look-alikes of the macOS fonts the styles were designed with; see the
+folder's README). [`render/typefaces.py`](../render/typefaces.py) maps each family to its files.
+`make_font()` loads a bundled family with `skia.Typeface.MakeFromFile` and any other name from the
+system via `skia.Typeface.MakeFromName(family, FontStyle)` (unknown names fall back to the default
+font). Bundled fonts render identically on every OS and may be used for commercial work; system
+fonts are still offered in the font picker, below the bundled ones. A variant a bundled family
+lacks is synthesized: bold with `Font.setEmbolden`, italic with `Font.setSkewX(-0.2)` (not for the
+script and handwriting families). Characters a title font has no glyph for (Jost, Libre
+Baskerville and Kalam have no primes for DMS coordinates) are replaced by ASCII stand-ins
+(`drawable_text`). Text is built as
 `skia.TextBlob.MakeFromRSXform(text, xforms, font)`: one rotation/scale/translation per glyph. The
 same code renders horizontal text with letter spacing and curved text along streets. A halo is a
 stroked copy of the blob (round joins) drawn under the fill.
@@ -580,7 +593,12 @@ stroked copy of the blob (round joins) drawn under the fill.
 
   `_fit_font` shrinks the title in 10 % steps until it fits. The subtitle placeholders are
   `{coords}`, `{dms}`, `{date}`, `{scale}` and `{width}`.
-* **Attribution:** "© OpenStreetMap contributors" is always drawn unless switched off.
+* **Attribution:** "© OpenStreetMap contributors · openstreetmap.org/copyright" is drawn unless
+  switched off. The ODbL asks for a notice that the data comes from OpenStreetMap and is available
+  under the ODbL; the copyright page says both, and on a print the address has to be spelled out.
+  `attribution_layout()` computes its position once for drawing and for the label reservation.
+  Exporting with the attribution off asks first (`WindowMixin._attribution_popup`: add it, export
+  without, or cancel); the CLI prints a note.
 
 ---
 
@@ -595,7 +613,8 @@ default, group, range, choices, help) in 10 groups. A style is a flat dict such 
 * `resolve(params)` overlays a dict on the schema defaults. Saved styles store **only the differences**
   from the defaults, so new parameters added later get sensible values in old files.
 * The GUI's style editor is generated from the schema: colors use `color_edit4`, floats use sliders
-  (logarithmic where flagged), and there are combos, checkboxes and a searchable font list. Nothing is
+  (logarithmic where flagged), and there are combos, checkboxes and a searchable font list (bundled
+  fonts first, then the system's). Nothing is
   hand-written per parameter.
 * The 9 presets are dicts of overrides (`_preset(...)` checks that every key exists).
   User styles are JSON files in the config folder.
@@ -849,11 +868,11 @@ A project is a folder `<projects_dir>/<slug(name)>/` ([`project.py`](../project.
 | `render.png` | The last displayed render (preview or full resolution), loaded instantly when the project opens |
 | `thumb.jpg` | Gallery thumbnail, max 360 px, JPEG quality 88 |
 
-`project.json` (format 1), abbreviated real example:
+`project.json` (format 2), abbreviated real example:
 
 ```json
 {
-  "format": 1,
+  "format": 2,
   "app": "RenderOSM",
   "name": "Bonn Blueprint",
   "created": "2026-11-14T11:43:20",
@@ -873,6 +892,10 @@ A project is a folder `<projects_dir>/<slug(name)>/` ([`project.py`](../project.
 * **`style`**: only the parameters that differ from the schema defaults (the Blueprint example has 76
   entries). On load, `resolve()` overlays them on the current defaults. `style_name` names the preset
   or user style the project was based on; *Reset* in the style panel restores that base.
+* **`format`**: 2 since 0.3.0 (bundled fonts). Files with format 1 name macOS fonts; on
+  load, `migrate_fonts()` replaces them with the bundled look-alikes (`style.LEGACY_FONTS`;
+  Baskerville sizes × 0.8, because Libre Baskerville runs about 28 % wider). User style files get
+  the same treatment (`"format": 2` from then on). Fonts picked later are never changed.
 * **Map data bundle** (`osm/`, setting *with map data*, on by default; [`osm/bundle.py`](../osm/bundle.py)):
   on save, a background process writes `osm/<group>__<s>_<w>_<n>_<e>.json.gz` for every layer group the
   project uses: the cached pieces merged, de-duplicated, **cropped** to the fetch bbox and gzipped

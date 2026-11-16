@@ -12,31 +12,61 @@ import numpy as np
 import skia
 
 from .style import parse_color
+from .typefaces import font_file
 
-# Typeface lookups go through the system font manager; cache them per (family, bold, italic).
-_TF_CACHE: dict[tuple, skia.Typeface] = {}
+# (typeface, synthesize bold, synthesize italic) per (family, bold, italic): loading is not free.
+_TF_CACHE: dict[tuple, tuple[skia.Typeface, bool, bool]] = {}
 
 
-def typeface(family: str, bold: bool = False, italic: bool = False) -> skia.Typeface:
-    """System font by family name; unknown names fall back to the default font instead of failing."""
+def typeface(family: str, bold: bool = False, italic: bool = False) -> tuple[skia.Typeface, bool, bool]:
+    """Bundled font (render/fonts, see typefaces.py) or else a system font by family name. Unknown
+    names fall back to the default font instead of failing. Returns the typeface and whether bold /
+    italic still have to be synthesized (bundled families without that variant)."""
     key = (family, bold, italic)
-    tf = _TF_CACHE.get(key)
-    if tf is None:
-        if bold and italic:
-            fs = skia.FontStyle.BoldItalic()
-        elif bold:
-            fs = skia.FontStyle.Bold()
-        elif italic:
-            fs = skia.FontStyle.Italic()
+    hit = _TF_CACHE.get(key)
+    if hit is None:
+        found = font_file(family, bold, italic)
+        tf = skia.Typeface.MakeFromFile(str(found[0])) if found else None
+        if tf is not None:
+            hit = (tf, found[1], found[2])
         else:
-            fs = skia.FontStyle.Normal()
-        tf = skia.Typeface.MakeFromName(family, fs) or skia.Typeface.MakeDefault()
-        _TF_CACHE[key] = tf
-    return tf
+            if bold and italic:
+                fs = skia.FontStyle.BoldItalic()
+            elif bold:
+                fs = skia.FontStyle.Bold()
+            elif italic:
+                fs = skia.FontStyle.Italic()
+            else:
+                fs = skia.FontStyle.Normal()
+            hit = (skia.Typeface.MakeFromName(family, fs) or skia.Typeface.MakeDefault(), False, False)
+        _TF_CACHE[key] = hit
+    return hit
+
+
+# ASCII stand-ins for typographic characters that some fonts lack (Jost, Libre Baskerville and Kalam
+# have no primes for DMS coordinates); without them the characters would be drawn as boxes.
+_STAND_INS = {"′": "'", "″": '"', "‘": "'", "’": "'", "“": '"', "”": '"', "–": "-", "—": "-", "…": "...",
+              "×": "x", "·": "-"}
+
+
+def drawable_text(text: str, *fonts: skia.Font) -> str:
+    """`text` with the characters missing from any of `fonts` replaced by ASCII stand-ins."""
+    out = text
+    for font in fonts:
+        ids = font.textToGlyphs(out)
+        if len(ids) != len(out) or all(ids):  # (astral characters: leave the text as it is)
+            continue
+        out = "".join(_STAND_INS.get(ch, ch) if g == 0 else ch for ch, g in zip(out, ids))
+    return out
 
 
 def make_font(family: str, size: float, bold=False, italic=False) -> skia.Font:
-    f = skia.Font(typeface(family, bold, italic), max(1.0, size))
+    tf, fake_bold, fake_italic = typeface(family, bold, italic)
+    f = skia.Font(tf, max(1.0, size))
+    if fake_bold:
+        f.setEmbolden(True)
+    if fake_italic:
+        f.setSkewX(-0.2)  # the usual oblique angle (about 11°)
     # Subpixel positioning: glyphs rotated along streets keep even spacing instead of snapping.
     f.setSubpixel(True)
     f.setEdging(skia.Font.Edging.kAntiAlias)
@@ -149,7 +179,10 @@ class LabelPlacer:
             boxes.append((x1 - lay.map_w * 0.42, y1 - lay.map_h * 0.22, x1, y1))
         if self.st["title.position"] == "overlay":
             boxes.append((x0, y1 - lay.map_h * 0.2, x1, y1))
-        boxes.append((x1 - 160 * u, y1 - 14 * u, x1, y1))
+        if self.st["attribution"]:
+            from .overlays import attribution_layout  # local import: overlays imports this module
+            _, ax, ay, aw = attribution_layout(self.r)
+            boxes.append((ax - 3 * u, ay - 8 * u, ax + aw + 3 * u, ay + 3 * u))
         self.occ.take(boxes)
 
     # -------------------------------------------------------------------------------- drawing

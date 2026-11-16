@@ -222,9 +222,22 @@ project format and performance), see [`doc/DESIGN.md`](doc/DESIGN.md).**
   binary path format, about 50× faster than building paths point by point. A
   1600×1200 render of a dense city center takes about 1–2 s.
 
-## Attribution
+## Using and selling the maps
 
-Map data © OpenStreetMap contributors, available under the ODbL. The renderer adds the
-attribution to every map by default (*Frame & title → OSM attribution*). Keep it when you
-publish maps. Region-picker tiles come from the OSM tile servers under their
-[tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
+* **Map data:** © OpenStreetMap contributors, available under the
+  [Open Database License (ODbL)](https://www.openstreetmap.org/copyright). Rendered maps may be
+  used for anything, including selling them, as long as they credit OpenStreetMap. Every map
+  carries *© OpenStreetMap contributors · openstreetmap.org/copyright* by default
+  (*Style → Frame & title → OSM attribution*). If you switch it off, the app asks before exporting;
+  then credit OpenStreetMap next to the image instead (e.g. on the back of a print).
+* **Fonts:** the styles use fonts bundled with the app ([`render/fonts/`](render/fonts/)), all under
+  the SIL Open Font License, which allows commercial use of what you make with them. The font
+  picker lists them first. For other fonts installed on your computer, check their license before
+  selling prints.
+* **Styles and decorations** (paper, washes, hatching, compass rose, cartouche, frames) are drawn by
+  the app's own code; no third-party images are used.
+* **Region Picker tiles** are only shown in the app and never appear in renders. They come from the
+  OSM tile servers under their [tile usage policy](https://operations.osmfoundation.org/policies/tiles/)
+  and from CARTO, whose free basemaps are meant for non-commercial use.
+
+This is general information, not legal advice.

@@ -69,6 +69,7 @@ class App(WindowMixin):
         self._fonts: list[str] | None = None
         self._pbf_cov: dict[str, tuple] = {}
         self._dialogs: list = []
+        self._ask_attribution = False  # export requested with the OSM attribution off: ask first
         # render state
         self.job: int | None = None
         self.progress, self.progress_msg = 0.0, ""
@@ -383,8 +384,14 @@ class App(WindowMixin):
         self._pending = (csig, scale, (W, H), Region.from_dict(p.region.to_dict()), dict(p.style))
         self.progress, self.progress_msg = 0.0, "Starting"
 
-    def export_dialog(self):
+    def export_dialog(self, confirmed: bool = False):
+        """Choose a file and export at full resolution. With the OSM attribution switched off, the
+        window first asks whether to add it (WindowMixin._attribution_popup calls back with
+        confirmed=True)."""
         p = self.project
+        if not confirmed and not p.style.get("attribution", True):
+            self._ask_attribution = True
+            return
         default = str(Path(self.settings.projects_dir) / f"{p.name or 'map'} - {p.style_name}.png")
         self.open_dialog(pfd.save_file("Export map image", default,
                                        ["PNG image", "*.png", "JPEG image", "*.jpg *.jpeg", "TIFF", "*.tif *.tiff"]),

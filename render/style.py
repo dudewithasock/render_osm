@@ -153,7 +153,8 @@ P("points.size", "float", "Symbol size", 2.2, 0.5, 12.0)
 
 # --------------------------------------------------------------------------------------------- labels
 _g("Labels")
-P("labels.font", "font", "Font", "Helvetica Neue")
+P("labels.font", "font", "Font", "Inter", help="The fonts listed first are included with the app and free for "
+  "commercial use (SIL Open Font License); check the license of other installed fonts before selling prints")
 P("labels.color", "color", "Text color", "#333333")
 P("labels.halo", "color", "Halo color", "#ffffffcc")
 P("labels.halo_width", "float", "Halo width", 2.5, 0.0, 10.0)
@@ -189,7 +190,7 @@ P("frame.margin", "float", "Margin", 0.0, 0.0, 0.2, help="Fraction of the short 
 P("title.position", "choice", "Title", "none", choices=TITLE_POSITIONS)
 P("title.text", "text", "Title text", "", help="Empty = region name")
 P("title.subtitle", "text", "Subtitle", "{coords}", help="{coords}, {dms}, {date}, {scale}, {width} are replaced")
-P("title.font", "font", "Title font", "Futura")
+P("title.font", "font", "Title font", "Jost")
 P("title.color", "color", "Title color", "#222222")
 P("title.size", "float", "Title size", 55.0, 10.0, 160.0)
 P("title.letter_spacing", "float", "Title letter spacing", 0.35, 0.0, 1.5)
@@ -202,7 +203,10 @@ P("compass.style", "choice", "Compass", "none", choices=COMPASS)
 P("compass.color", "color", "Compass color", "#333333")
 P("scalebar.show", "bool", "Scale bar", False)
 P("scalebar.color", "color", "Scale bar color", "#333333")
-P("attribution", "bool", "OSM attribution", True, help="Required when you publish maps made from OSM data")
+P("attribution", "bool", "OSM attribution", True,
+  help="'© OpenStreetMap contributors · openstreetmap.org/copyright'. The map data's license (ODbL)\n"
+       "requires crediting OpenStreetMap wherever the map is shared, published or sold.\n"
+       "Without it on the image, put the credit next to it (e.g. on the back of a print).")
 
 # The defaults are the Cartographic look; presets only list what differs.
 DEFAULTS = {p.key: p.default for p in SCHEMA}
@@ -249,11 +253,11 @@ PRESETS: list[dict] = [
         roads__width_path=0.5, roads__tunnel_alpha=0.3,
         rail__color="#ffffffc0", rail__style="ties", rail__width=1.0, rail__tram_color="#ffffff90",
         rail__tram_width=0.6,
-        labels__font="Menlo", labels__color="#ffffff", labels__halo="#1f5590d0", labels__halo_width=2.0,
+        labels__font="JetBrains Mono", labels__color="#ffffff", labels__halo="#1f5590d0", labels__halo_width=2.0,
         labels__size=8.0, labels__water_color="#d8e8ff",
         fx__paper=0.35, fx__grain=0.15, fx__vignette=0.25, fx__vignette_color="#06203f",
         frame__style="blueprint", frame__color="#e8f1ff", frame__width=1.2, frame__margin=0.05,
-        title__position="block", title__font="Menlo", title__color="#ffffff", title__size=26.0,
+        title__position="block", title__font="JetBrains Mono", title__color="#ffffff", title__size=26.0,
         title__letter_spacing=0.2, title__band_color="#1c4f86",
         grid__show=True, grid__color="#ffffff22", grid__labels=False,
         compass__style="arrow", compass__color="#ffffff", scalebar__show=True, scalebar__color="#ffffff",
@@ -275,7 +279,7 @@ PRESETS: list[dict] = [
         rail__tram_color="#5e5e5e",
         labels__color="#d0d0d0", labels__halo="#0e0e10c0",
         frame__style="none", frame__margin=0.06,
-        title__position="band", title__font="Futura", title__color="#f4f4f4", title__size=62.0,
+        title__position="band", title__font="Jost", title__color="#f4f4f4", title__size=62.0,
         title__band_color="#0e0e10", title__letter_spacing=0.55,
     ),
     _preset(
@@ -293,7 +297,7 @@ PRESETS: list[dict] = [
         roads__width_path=0.5, rail__color="#5a5a5a", rail__style="solid", rail__width=0.9,
         labels__color="#3a3a3a", labels__halo="#f4efe4d0", fx__paper=0.25,
         frame__style="line", frame__color="#2a2a2a", frame__width=0.8, frame__margin=0.07,
-        title__position="band", title__font="Didot", title__color="#1f1f1f", title__size=62.0,
+        title__position="band", title__font="Playfair Display", title__color="#1f1f1f", title__size=62.0,
         title__band_color="#f4efe4", title__letter_spacing=0.5, title__uppercase=True,
     ),
     _preset(
@@ -314,12 +318,12 @@ PRESETS: list[dict] = [
         roads__casing_width=0.5, roads__path_dash=False,
         roads__width_major=4.4, roads__width_medium=3.4, roads__width_minor=2.4, roads__width_service=1.3,
         roads__width_path=0.5, rail__color="#6b5a4a90", rail__style="ties", rail__width=1.0,
-        labels__font="Snell Roundhand", labels__color="#4a3b2e", labels__halo="#f7f2e6a0", labels__size=12.0,
+        labels__font="Pinyon Script", labels__color="#4a3b2e", labels__halo="#f7f2e6a0", labels__size=12.0,
         labels__water_color="#2f5f7f", labels__uppercase_places=False,
         fx__wobble=0.6, fx__watercolor=1.0, fx__watercolor_edge=0.6, fx__watercolor_bleed=5.0,
         fx__paper=0.8, fx__grain=0.05, fx__vignette=0.15, fx__vignette_color="#8a6a40",
         frame__style="none", frame__margin=0.04,
-        title__position="overlay", title__font="Snell Roundhand", title__color="#4a3b2e", title__size=70.0,
+        title__position="overlay", title__font="Pinyon Script", title__color="#4a3b2e", title__size=70.0,
         title__letter_spacing=0.05, title__uppercase=False, title__band_color="#f7f2e6",
     ),
     _preset(
@@ -344,12 +348,12 @@ PRESETS: list[dict] = [
         roads__width_major=5.2, roads__width_medium=4.2, roads__width_minor=3.0, roads__width_service=1.6,
         roads__width_path=0.5, rail__color="#3e2f22", rail__style="dashed", rail__dash_color="#efe0bd",
         rail__width=1.8, rail__tram_color="#3e2f22a0",
-        labels__font="Baskerville", labels__color="#3a2a1c", labels__halo="#efe0bdc0", labels__size=10.5,
+        labels__font="Libre Baskerville", labels__color="#3a2a1c", labels__halo="#efe0bdc0", labels__size=8.4,
         labels__water_color="#3e5050", labels__letter_spacing=0.25,
         fx__wobble=0.35, fx__paper=0.9, fx__grain=0.12, fx__stains=0.55, fx__vignette=0.55,
         fx__vignette_color="#5a3a1a", fx__sepia=0.35, fx__saturation=0.85,
         frame__style="ticks", frame__color="#3a2a1c", frame__width=1.4, frame__margin=0.05,
-        title__position="cartouche", title__font="Baskerville", title__color="#3a2a1c", title__size=46.0,
+        title__position="cartouche", title__font="Libre Baskerville", title__color="#3a2a1c", title__size=36.8,
         title__letter_spacing=0.18, title__band_color="#efe2c4", title__subtitle="{dms}",
         grid__show=False, compass__style="rose", compass__color="#3a2a1c", scalebar__show=True,
         scalebar__color="#3a2a1c",
@@ -373,12 +377,12 @@ PRESETS: list[dict] = [
         roads__path_dash=True, roads__width_major=1.6, roads__width_medium=1.3, roads__width_minor=1.0,
         roads__width_service=0.7, roads__width_path=0.45, rail__color="#2b2b2bb0", rail__style="ties",
         rail__width=0.9, rail__tram_color="#2b2b2b90", rail__tram_width=0.6,
-        labels__font="Bradley Hand", labels__color="#2b2b2b", labels__halo="#fbfaf6c0", labels__size=11.0,
+        labels__font="Kalam", labels__color="#2b2b2b", labels__halo="#fbfaf6c0", labels__size=11.0,
         labels__water_color="#3b4a55", labels__uppercase_places=False,
         fx__wobble=0.9, fx__sketch_passes=3, fx__paper=0.55, fx__grain=0.18, fx__vignette=0.12,
         fx__vignette_color="#555555", fx__saturation=0.2,
         frame__style="line", frame__color="#2b2b2bb0", frame__width=0.9, frame__margin=0.04,
-        title__position="band", title__font="Bradley Hand", title__color="#2b2b2b", title__size=52.0,
+        title__position="band", title__font="Kalam", title__color="#2b2b2b", title__size=52.0,
         title__letter_spacing=0.08, title__uppercase=False, title__band_color="#fbfaf6",
     ),
     _preset(
@@ -397,11 +401,11 @@ PRESETS: list[dict] = [
         roads__width_path=0.5, roads__glow=0.9, roads__glow_radius=7.0,
         rail__color="#ffb347a0", rail__style="solid", rail__width=0.7, rail__tram_color="#ffb34790",
         points__tree="#2bd9a0a0",
-        labels__font="Avenir Next Condensed", labels__color="#e9e3ff", labels__halo="#07050fd0",
+        labels__font="Barlow Condensed", labels__color="#e9e3ff", labels__halo="#07050fd0",
         labels__water_color="#7c8cff",
         fx__grain=0.12, fx__vignette=0.5, fx__vignette_color="#000000", fx__saturation=1.15,
         frame__style="none", frame__margin=0.0,
-        title__position="overlay", title__font="Avenir Next Condensed", title__color="#ff7ad9", title__size=64.0,
+        title__position="overlay", title__font="Barlow Condensed", title__color="#ff7ad9", title__size=64.0,
         title__letter_spacing=0.6, title__band_color="#07050f",
     ),
     _preset(
@@ -420,10 +424,10 @@ PRESETS: list[dict] = [
         roads__path="#e9b8a5", roads__casing=True, roads__casing_color="#ecd9cc", roads__casing_width=0.8,
         roads__width_major=6.0, roads__width_medium=4.8, roads__width_minor=3.4, roads__width_service=1.8,
         rail__color="#b9a3c9", rail__style="solid", rail__width=1.4,
-        labels__font="Avenir Next", labels__color="#6d5a72", labels__halo="#ffffffd0",
+        labels__font="Nunito Sans", labels__color="#6d5a72", labels__halo="#ffffffd0",
         labels__water_color="#3c7d99",
         frame__style="none", frame__margin=0.05,
-        title__position="band", title__font="Avenir Next", title__color="#6d5a72", title__size=54.0,
+        title__position="band", title__font="Nunito Sans", title__color="#6d5a72", title__size=54.0,
         title__letter_spacing=0.4, title__band_color="#fff8f0",
     ),
 ]
@@ -440,6 +444,31 @@ def resolve(params: dict | None) -> dict:
             if k in s:
                 s[k] = v
     return s
+
+
+# Styles saved with 0.2.0 or earlier name macOS fonts. When such a project or user style is loaded,
+# its fonts become the bundled look-alikes (render/typefaces.py), with a size factor where the
+# look-alike runs larger (Libre Baskerville is about 28 % wider than Baskerville). Fonts picked
+# later stay as chosen.
+LEGACY_FONTS: dict[str, tuple[str, float]] = {
+    "Helvetica Neue": ("Inter", 1.0), "Futura": ("Jost", 1.0), "Menlo": ("JetBrains Mono", 1.0),
+    "Didot": ("Playfair Display", 1.0), "Snell Roundhand": ("Pinyon Script", 1.0),
+    "Baskerville": ("Libre Baskerville", 0.8), "Bradley Hand": ("Kalam", 1.0),
+    "Avenir Next Condensed": ("Barlow Condensed", 1.0), "Avenir Next": ("Nunito Sans", 1.0),
+}
+STYLE_FORMAT = 2  # user style files: 2 = bundled fonts (1 or missing: 0.2.0 or earlier)
+
+
+def migrate_fonts(params: dict) -> dict:
+    """Replace the macOS fonts of a style saved with 0.2.0 or earlier (a diff or a full parameter dict)."""
+    out = dict(params)
+    for font_key, size_key in (("labels.font", "labels.size"), ("title.font", "title.size")):
+        new = LEGACY_FONTS.get(out.get(font_key))
+        if new:
+            out[font_key], factor = new
+            if factor != 1.0:
+                out[size_key] = round(float(out.get(size_key, DEFAULTS[size_key])) * factor, 1)
+    return out
 
 
 def preset_params(name: str) -> dict:
@@ -460,6 +489,8 @@ def load_user_styles(folder: Path) -> list[dict]:
         try:
             d = json.loads(f.read_text())
             if "params" in d and "name" in d:
+                if d.get("format", 1) < STYLE_FORMAT:
+                    d["params"] = migrate_fonts(d["params"])
                 d["path"] = str(f)
                 out.append(d)
         except (OSError, ValueError):
@@ -473,7 +504,8 @@ def save_user_style(folder: Path, name: str, params: dict, description: str = ""
     safe = "".join(c if c.isalnum() or c in "-_ " else "_" for c in name).strip() or "style"
     path = folder / f"{safe}.json"
     diff = {k: v for k, v in params.items() if k in DEFAULTS and DEFAULTS[k] != v}
-    path.write_text(json.dumps({"name": name, "description": description, "params": diff}, indent=2))
+    path.write_text(json.dumps({"format": STYLE_FORMAT, "name": name, "description": description,
+                                "params": diff}, indent=2))
     return path
 
 

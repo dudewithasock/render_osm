@@ -3,7 +3,27 @@
 Changes in each release of Render OSM, newest first. For how things work inside, see
 [DESIGN.md](DESIGN.md).
 
-## 0.2.0 (release candidate)
+## 0.3.0
+
+### Ready for selling prints
+
+* **Bundled fonts:** the styles now use nine fonts that come with the app, free look-alikes of the
+  macOS fonts they were designed with (for example Libre Baskerville for Baskerville, Jost for
+  Futura). All are under the SIL Open Font License, which allows commercial use of what you make
+  with them, and they look the same on every computer. The font picker lists them first; fonts
+  installed on your computer are still available below them. See `render/fonts/README.md`.
+* **Complete OpenStreetMap credit:** maps now read *© OpenStreetMap contributors ·
+  openstreetmap.org/copyright*, which also points to the data license (ODbL) as it requires.
+* **Export check:** exporting a map with the credit switched off asks first: add the credit, export
+  without it (when you credit OpenStreetMap next to the image yourself), or cancel.
+
+### Upgrading from 0.2.0
+
+* Projects and saved styles from 0.2.0 or earlier switch to the bundled fonts when they are opened
+  (Vintage text becomes slightly smaller, so it keeps its size on the map). A font you pick from the
+  installed fonts afterwards stays as chosen.
+
+## 0.2.0
 
 ### Smarter caching of map data
 
