@@ -61,7 +61,7 @@ class WindowMixin:
         if self.image is not None and self.image_scale < 0.999:
             imgui.same_line()
             imgui.text_disabled(f"preview {self.image_scale * 100:.0f} %")
-        v.gui(hud=self._hud, empty_text="Choose a region, then press Render (R)")
+        v.gui(hud=self._hud, empty_text="Choose a region, then press Preview (R)")
 
     def _hud(self, dl, origin, size):
         """Overlay drawn on top of the map view: progress plate and the 'settings changed' badge."""
@@ -299,8 +299,7 @@ class WindowMixin:
         splits = [
             split("MainDockSpace", "BottomSpace", imgui.Dir.down, 0.20),
             split("MainDockSpace", "LeftSpace", imgui.Dir.left, 0.21),
-            split("MainDockSpace", "RightSpace", imgui.Dir.right, 0.25),
-            split("LeftSpace", "LeftBottomSpace", imgui.Dir.down, 0.42),
+            split("MainDockSpace", "RightSpace", imgui.Dir.right, 0.28),
         ]
 
         def win(label, space, fn, visible=True, flags=0, remember=True):
@@ -316,16 +315,16 @@ class WindowMixin:
             self.picker.gui()
 
         windows = [
-            # the first window added to a dock space is its active tab
+            # Tabs appear in this order; the first window added to a dock space is its active tab.
             win("Region", "LeftSpace", self.region_panel.gui),
             win("Layers", "LeftSpace", self.layers_panel.gui),
-            win("Output", "LeftBottomSpace", self.output_panel.gui),
             win("Map", "MainDockSpace", self.map_window, flags=imgui.WindowFlags_.no_scrollbar),
             win("Region Picker", "MainDockSpace", picker_gui, flags=imgui.WindowFlags_.no_scrollbar),
             win("Style", "RightSpace", self.style_panel.gui),
+            win("Output", "RightSpace", self.output_panel.gui),
             win("Projects", "BottomSpace", self.projects_panel.gui),
-            win("Log", "BottomSpace", hello_imgui.log_gui),
             win("Cache", "BottomSpace", self.cache_panel.gui),
+            win("Log", "BottomSpace", hello_imgui.log_gui),
             win("Dear ImGui Demo", "MainDockSpace", imgui.show_demo_window, visible=False,
                 flags=imgui.WindowFlags_.menu_bar),
             win("ImPlot Demo", "MainDockSpace", implot.show_demo_window, visible=False),
