@@ -58,10 +58,11 @@ More: [Blueprint at 100 % zoom with the layer filter](examples/screenshot_layers
 | **Layers** | Feature filter: water, nature, land use, buildings, road classes, rail, points (trees, traffic signs and signals, stops, POIs) and labels, with live feature counts |
 | **Output** | Image size presets (screen, A4/A3/A2 @ 300 dpi, posters), DPI, preview quality, render and export |
 | **Map** | The rendered map: scroll bars, smooth zoom, 100 % = one image pixel per screen pixel |
-| **Region Picker** | OSM tile map with the region rectangle. Drag it, resize it, or draw a new one |
+| **Region Picker** | OSM tile map with the region rectangle. Drag it, resize it, or draw a new one. Cached areas are outlined in blue |
 | **Style** | Style preset plus about 120 parameters (colors, widths, patterns, effects, frame and title); save your own styles |
-| **Projects** | Save and load region + layers + style + output together with the render; thumbnail gallery |
+| **Projects** | Save and load region + layers + style + output together with the render and, optionally, the map data (*with map data*); thumbnail gallery |
 | **Log** | Messages, download and render errors |
+| **Cache** | Where the OSM data and map tiles are cached and how much space they take; the cached areas with size, layer groups, download date and the projects using them; show an area in the picker, delete it, or remove stale files |
 
 Every panel is dockable: drag tabs to rearrange, and use *View → Restore Layout* to reset.
 **Help → Dear ImGui Demo** opens the full ImGui demo (also *ImPlot Demo*, *Style Editor*, *Metrics*).
@@ -153,8 +154,9 @@ What this means in practice:
 * **What the app does about it:** it requests no extra memory and a 120 s timeout (modest
   limits are admitted more often), pauses at least 30 s after HTTP 429, backs off
   exponentially on 502/503/504, and then tries other public instances
-  (overpass.private.coffee, maps.mail.ru). Every download is cached, so a region is
-  fetched only once. You can pick the preferred server in the Region panel.
+  (overpass.private.coffee, maps.mail.ru). Every download is cached, and a region
+  can be assembled from several cached pieces: moving or resizing it downloads only the newly
+  exposed strips, not the whole area again. You can pick the preferred server in the Region panel.
 
 ### Other online services
 
@@ -180,9 +182,9 @@ python main.py render --help
 
 | What | Location |
 |---|---|
-| Projects | `~/Documents/RenderOSM Projects/<name>/` (`project.json`, `render.png`, `thumb.jpg`) |
+| Projects | `~/Documents/RenderOSM Projects/<name>/` (`project.json`, `render.png`, `thumb.jpg`, and `osm/*.json.gz` with the map data, so projects open offline) |
 | Settings, session, styles, window layout | `~/Library/Application Support/RenderOSM/` |
-| OSM data and tile cache | `~/Library/Caches/RenderOSM/` |
+| OSM data and tile cache | `~/Library/Caches/RenderOSM/` (see the **Cache** tab) |
 
 Set `RENDER_OSM_HOME=/some/folder` to keep everything in one place instead.
 

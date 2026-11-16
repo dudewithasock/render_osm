@@ -64,7 +64,7 @@ def cache_path(group: str, bbox) -> Path:
 
 
 def find_cached(group: str, bbox, max_area_ratio: float = 40.0) -> Path | None:
-    """Smallest cached file for `group` whose bbox contains `bbox`."""
+    """Smallest single cached file for `group` whose bbox contains `bbox` (see plan() for pieces)."""
     best, best_area = None, None
     want = bbox_area(bbox)
     try:
@@ -89,6 +89,101 @@ def find_cached(group: str, bbox, max_area_ratio: float = 40.0) -> Path | None:
         if best_area is None or a < best_area:
             best, best_area = OVERPASS_CACHE_DIR / name, a
     return best
+
+
+# --------------------------------------------------------------------------------------------- coverage
+# A region does not need one cached file that contains it: several cached pieces may cover it
+# together, and only the uncovered rest is downloaded. Moving a region therefore fetches just the
+# newly exposed strips. Features crossing piece borders are returned by both queries; the parser
+# de-duplicates them by OSM element id (parse.merge_layers).
+
+def cached_pieces(group: str) -> list[tuple[tuple, Path, float]]:
+    """All cache files of a group as (bbox, path, mtime), newest first."""
+    try:
+        entries = os.listdir(OVERPASS_CACHE_DIR)
+    except OSError:
+        return []
+    prefix = group + "__"
+    out = []
+    for name in entries:
+        if not (name.startswith(prefix) and name.endswith(".json")):
+            continue
+        try:
+            vals = tuple(float(v) for v in name[len(prefix):-5].split("_"))
+        except ValueError:
+            continue
+        if len(vals) == 4:
+            path = OVERPASS_CACHE_DIR / name
+            try:
+                out.append((vals, path, path.stat().st_mtime))
+            except OSError:
+                continue
+    out.sort(key=lambda t: -t[2])
+    return out
+
+
+def _intersect(a, b):
+    s, w, n, e = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+    return (s, w, n, e) if n > s and e > w else None
+
+
+def uncovered(bbox, covers: list[tuple]) -> list[tuple]:
+    """Parts of `bbox` not covered by any of the `covers` rectangles, as a few (s, w, n, e) rects.
+
+    The edges of all rectangles split the bbox into a grid of cells; uncovered cells are merged
+    into horizontal runs per row, and identical runs of adjacent rows into one rectangle."""
+    s, w, n, e = bbox
+    ys = sorted({s, n} | {v for c in covers for v in (c[0], c[2]) if s < v < n})
+    xs = sorted({w, e} | {v for c in covers for v in (c[1], c[3]) if w < v < e})
+    rects, active, prev_y = [], {}, s
+    for y0, y1 in zip(ys, ys[1:]):
+        cy = (y0 + y1) / 2
+        runs, start = [], None
+        for x0, x1 in zip(xs, xs[1:]):
+            cx = (x0 + x1) / 2
+            covered = any(c[0] <= cy <= c[2] and c[1] <= cx <= c[3] for c in covers)
+            if not covered:
+                start = x0 if start is None else start
+                end = x1
+            elif start is not None:
+                runs.append((start, end))
+                start = None
+        if start is not None:
+            runs.append((start, end))
+        for run in list(active):
+            if run not in runs:  # run ends: emit the merged rectangle
+                rects.append((active.pop(run), run[0], prev_y, run[1]))
+        for run in runs:
+            active.setdefault(run, y0)
+        prev_y = y1
+    rects += [(y0, run[0], prev_y, run[1]) for run, y0 in active.items()]
+    return [r for r in rects if r[2] - r[0] > 1e-7 and r[3] - r[1] > 1e-7]
+
+
+def plan(group: str, bbox, max_area_ratio: float = 40.0) -> tuple[list[Path], list[tuple]]:
+    """Cached files that together cover `bbox` (newest first) and the rectangles still missing.
+
+    Greedy set cover: repeatedly take the cached piece that covers most of the still-missing
+    area. Pieces much larger than the request are skipped (parsing them would cost more than a
+    small download)."""
+    want = bbox_area(bbox)
+    cands = [(b, p, t) for b, p, t in cached_pieces(group)
+             if _intersect(b, bbox) and (want <= 0 or bbox_area(b) / want <= max_area_ratio)]
+    chosen: list[tuple] = []
+    missing = [tuple(bbox)]
+
+    def gain(c):
+        return sum(bbox_area(_intersect(c[0], m) or (0, 0, 0, 0)) for m in missing)
+
+    while missing and cands:
+        best = max(cands, key=gain)
+        if gain(best) <= want * 1e-6:
+            break
+        cands.remove(best)
+        chosen.append(best)
+        missing = uncovered(bbox, [c[0] for c in chosen])
+    chosen.sort(key=lambda c: -c[2])  # newest first: de-duplication keeps the newest version
+    return [c[1] for c in chosen], missing
 
 
 def fetch(query: str, target: Path, endpoint: str | None = None,

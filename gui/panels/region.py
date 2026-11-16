@@ -184,7 +184,7 @@ class RegionPanel:
             imgui.end_disabled()
             imgui.same_line()
             if missing:
-                imgui.text_colored(ACCENT, f"{len(missing)} group(s) missing")
+                imgui.text_colored(ACCENT, f"{len(missing)} group(s) not fully cached")
             else:
                 imgui.text_colored(GREEN, f"{fa.ICON_FA_CHECK} all data cached")
             if ds.error:
@@ -193,12 +193,14 @@ class RegionPanel:
                 imgui.pop_text_wrap_pos()
         if imgui.tree_node("Layer groups"):
             for g in groups:
-                ok = g in files
-                imgui.text_colored(GREEN if ok else ACCENT, fa.ICON_FA_CHECK if ok else fa.ICON_FA_MINUS)
+                # complete, partly cached (part of the region still missing) or not cached at all
+                ok, part = g in files and g not in missing, g in files and g in missing
+                icon = fa.ICON_FA_CHECK if ok else (fa.ICON_FA_CIRCLE_HALF_STROKE if part else fa.ICON_FA_MINUS)
+                imgui.text_colored(GREEN if ok else ACCENT, icon)
                 imgui.same_line()
-                imgui.text(GROUP_LABELS[g])
-                if ok and imgui.is_item_hovered():
-                    imgui.set_tooltip(files[g])
+                imgui.text(GROUP_LABELS[g] + (" (partly cached)" if part else ""))
+                if g in files and imgui.is_item_hovered():
+                    imgui.set_tooltip(f"{len(files[g])} cached piece(s):\n" + "\n".join(Path(f).name for f in files[g]))
             imgui.tree_pop()
 
     def _add_pbf(self, result):

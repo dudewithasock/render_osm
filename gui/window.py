@@ -325,6 +325,7 @@ class WindowMixin:
             win("Style", "RightSpace", self.style_panel.gui),
             win("Projects", "BottomSpace", self.projects_panel.gui),
             win("Log", "BottomSpace", hello_imgui.log_gui),
+            win("Cache", "BottomSpace", self.cache_panel.gui),
             win("Dear ImGui Demo", "MainDockSpace", imgui.show_demo_window, visible=False,
                 flags=imgui.WindowFlags_.menu_bar),
             win("ImPlot Demo", "MainDockSpace", implot.show_demo_window, visible=False),

@@ -16,7 +16,7 @@ from imgui_bundle import portable_file_dialogs as pfd
 from config import APP_TITLE, SESSION_FILE, USER_STYLES_DIR, AppSettings, ensure_dirs
 from engine import EngineClient
 from geo import MapFrame, Region, expand_bbox, merc, unmerc
-from osm import pbf
+from osm import bundle, pbf
 from osm.layers import groups_for_layers
 from project import Project, delete_project, load_project, save_project
 from render import style as S
@@ -24,6 +24,7 @@ from render.layout import page_layout
 
 from . import texture
 from .map_view import MapView
+from .panels.cache import CachePanel
 from .panels.layers import LayersPanel
 from .panels.output import OutputPanel
 from .panels.projects import ProjectsPanel
@@ -57,11 +58,14 @@ class App(WindowMixin):
         self.view = MapView(self.settings)
         self.picker = RegionPicker(self)
         self.user_styles = S.load_user_styles(USER_STYLES_DIR)
+        if self.project.path:  # session restore: the project's data may be gone from the cache
+            self._import_project_data(self.project.path)
         self.region_panel = RegionPanel(self)
         self.layers_panel = LayersPanel(self)
         self.style_panel = StylePanel(self)
         self.output_panel = OutputPanel(self)
         self.projects_panel = ProjectsPanel(self)
+        self.cache_panel = CachePanel(self)
         self._fonts: list[str] | None = None
         self._pbf_cov: dict[str, tuple] = {}
         self._dialogs: list = []
@@ -187,8 +191,10 @@ class App(WindowMixin):
         self._pbf_cov.clear()
         self.requested = ("", 0.0)  # let the next auto-render retry with the new data source
 
-    def show_picker(self):
-        self.picker.frame_region()
+    def show_picker(self, reframe: bool = True):
+        """Bring the Region Picker tab to the front (centered on the region unless reframe=False)."""
+        if reframe:
+            self.picker.frame_region()
         hello_imgui.get_runner_params().docking_params.focus_dockable_window("Region Picker")
 
     def go_to_place(self, place, use_extent: bool):
@@ -498,6 +504,12 @@ class App(WindowMixin):
             self.settings.add_recent(str(f))
             self.projects_panel.refresh()
             log(f"Saved project '{p.name}' to {f}")
+            if self.settings.store_project_data:
+                files, missing = self.data.files_for(self.fetch_bbox(), groups_for_layers(p.layers))
+                if missing:
+                    log(f"Map data not complete for: {', '.join(missing)} (saved what is cached)", error=True)
+                if files:
+                    self.data.save_bundle(str(f), files, self.fetch_bbox())
         except OSError as ex:
             log(f"Saving failed: {ex}", error=True)
 
@@ -510,6 +522,7 @@ class App(WindowMixin):
         self.project = p
         self.mark_region_named()  # keep the saved name until the user moves the region
         self.settings.add_recent(str(folder))
+        self._import_project_data(folder)
         if img_path is not None:
             img = cv2.imread(str(img_path), cv2.IMREAD_COLOR)
             if img is not None:
@@ -524,6 +537,20 @@ class App(WindowMixin):
                 self._last_sig = csig
         self.picker.frame_region()
         log(f"Opened project '{p.name}'")
+
+    def _import_project_data(self, folder):
+        """Copy the project's stored map data into the cache where it is missing.
+
+        Synchronous on purpose: it must finish before the first render request, or that request
+        would start a download of data that is about to be imported. Usually instant (nothing to do)."""
+        try:
+            imported = bundle.import_bundle(folder)
+        except (OSError, ValueError) as ex:
+            log(f"Could not read the project's map data: {ex}", error=True)
+            return
+        if imported:
+            self.data.invalidate()
+            log(f"Restored map data from the project: {', '.join(imported)}")
 
     def open_project_dialog(self):
         self.open_dialog(pfd.open_file("Open project", self.settings.projects_dir,

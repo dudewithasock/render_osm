@@ -7,6 +7,7 @@ skia path building fully vectorized.
 """
 from __future__ import annotations
 
+import gzip
 import json
 import pickle
 from collections import defaultdict
@@ -22,7 +23,7 @@ try:  # optional speed-up
 except ImportError:  # pragma: no cover
     _orjson = None
 
-PARSE_VERSION = 3  # bump when LayerGeo changes: invalidates all *.vN.pkl caches
+PARSE_VERSION = 4  # bump when LayerGeo changes: invalidates all *.vN.pkl caches
 
 # Bit flags per feature (LayerGeo.flags); they drive z-ordering and styling of roads and rails.
 FLAG_BRIDGE = 1
@@ -42,10 +43,23 @@ class LayerGeo:
     flags: np.ndarray          # (F,) uint8
     names: list = field(default_factory=list)
     num: np.ndarray | None = None  # (F,) float32 (levels, population, ...)
+    ids: np.ndarray | None = None  # (F,) int64 OSM element id * 4 + type (node 0, way 1, relation 2)
 
     @property
     def n(self) -> int:
         return len(self.feat_part) - 1
+
+    def subset(self, feats: np.ndarray) -> "LayerGeo":
+        """A new layer with only the features at index array `feats` (in that order)."""
+        starts, ends = self.feat_part[feats], self.feat_part[feats + 1]
+        parts = _ranges(starts, ends)
+        p0, p1 = self.part_off[parts], self.part_off[parts + 1]
+        return LayerGeo(self.kind, self.pts[_ranges(p0, p1)],
+                        np.concatenate([[0], np.cumsum(p1 - p0)]).astype(np.int64),
+                        np.concatenate([[0], np.cumsum(ends - starts)]).astype(np.int64),
+                        self.cls[feats], self.z[feats], self.flags[feats], [self.names[i] for i in feats],
+                        None if self.num is None else self.num[feats],
+                        None if self.ids is None else self.ids[feats])
 
     def parts_of(self, feat_mask: np.ndarray) -> np.ndarray:
         """Indices of all parts belonging to the selected features."""
@@ -71,7 +85,7 @@ def _ranges(starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
 def empty_layer(kind: str) -> LayerGeo:
     return LayerGeo(kind, np.zeros((0, 2)), np.zeros(1, np.int64), np.zeros(1, np.int64),
                     np.zeros(0, "<U24"), np.zeros(0, np.int16), np.zeros(0, np.uint8), [],
-                    np.zeros(0, np.float32))
+                    np.zeros(0, np.float32), np.zeros(0, np.int64))
 
 
 class _Builder:
@@ -85,6 +99,8 @@ class _Builder:
         self.flags: list[int] = []
         self.names: list = []
         self.num: list[float] = []
+        self.ids: list[int] = []
+        self.next_id = 0  # id of the element being added (set by parse_elements)
 
     def add(self, parts: list[np.ndarray], cls: str, z: int = 0, flags: int = 0,
             name: str | None = None, num: float = 0.0):
@@ -99,6 +115,7 @@ class _Builder:
         self.flags.append(flags)
         self.names.append(name)
         self.num.append(num)
+        self.ids.append(self.next_id)
 
     def finish(self) -> LayerGeo:
         if not self.parts:
@@ -108,7 +125,8 @@ class _Builder:
         feat_part = np.concatenate([[0], np.cumsum(np.asarray(self.nparts, np.int64))])
         return LayerGeo(self.kind, np.concatenate(self.parts).astype(np.float64), part_off, feat_part,
                         np.asarray(self.cls, dtype="<U24"), np.asarray(self.z, np.int16),
-                        np.asarray(self.flags, np.uint8), self.names, np.asarray(self.num, np.float32))
+                        np.asarray(self.flags, np.uint8), self.names, np.asarray(self.num, np.float32),
+                        np.asarray(self.ids, np.int64))
 
 
 def _coords(geom) -> np.ndarray:
@@ -239,9 +257,14 @@ def _multipolygon(el: dict) -> list[np.ndarray] | None:
 def load_json(path: Path) -> dict:
     """Read a cached Overpass file; uses orjson when installed (faster, optional)."""
     data = path.read_bytes()
+    if data[:2] == b"\x1f\x8b":  # gzip (project data bundles)
+        data = gzip.decompress(data)
     if _orjson is not None:
         return _orjson.loads(data)
     return json.loads(data)
+
+
+_TYPE_CODE = {"node": 0, "way": 1, "relation": 2}
 
 
 def parse_elements(data: dict, group: str) -> dict[str, LayerGeo]:
@@ -252,13 +275,18 @@ def parse_elements(data: dict, group: str) -> dict[str, LayerGeo]:
     'buildings'."""
     builders: dict[str, _Builder] = {}
 
+    eid = 0
+
     def b(layer: str, kind: str) -> _Builder:
         if layer not in builders:
             builders[layer] = _Builder(kind)
+        builders[layer].next_id = eid
         return builders[layer]
 
-    for el in data.get("elements", ()):
+    for i, el in enumerate(data.get("elements", ())):
         t = el.get("type")
+        # Unique per element: lets merge_layers() drop features that appear in several cache pieces.
+        eid = int(el["id"]) * 4 + _TYPE_CODE.get(t, 3) if "id" in el else -(i + 1)
         tags = el.get("tags") or {}
         name = tags.get("name")
         if t == "node":
@@ -368,7 +396,7 @@ def parse_file(path: Path, group: str, use_pickle_cache: bool = True) -> dict[st
 
 
 def merge_layers(dicts: list[dict[str, LayerGeo]]) -> dict[str, LayerGeo]:
-    """Merge layer dicts from several groups (same layer key from different groups is concatenated)."""
+    """Merge layer dicts from several groups or cache pieces; the same element is kept only once."""
     out: dict[str, LayerGeo] = {}
     for d in dicts:
         for k, g in d.items():
@@ -383,5 +411,13 @@ def merge_layers(dicts: list[dict[str, LayerGeo]]) -> dict[str, LayerGeo]:
                 np.concatenate([a.feat_part, g.feat_part[1:] + a.feat_part[-1]]),
                 np.concatenate([a.cls, g.cls]), np.concatenate([a.z, g.z]),
                 np.concatenate([a.flags, g.flags]), a.names + g.names,
-                np.concatenate([a.num, g.num]))
+                np.concatenate([a.num, g.num]),
+                None if a.ids is None or g.ids is None else np.concatenate([a.ids, g.ids]))
+    # The same OSM element can come from several overlapping cache pieces (features crossing a piece
+    # border are returned by both queries): keep its first occurrence only.
+    for k, g in out.items():
+        if g.ids is not None and g.n > 1:
+            _, first = np.unique(g.ids, return_index=True)
+            if len(first) < g.n:
+                out[k] = g.subset(np.sort(first))
     return out

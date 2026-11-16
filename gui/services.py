@@ -26,6 +26,15 @@ from osm.layers import ALL_GROUPS, GROUP_LABELS
 
 
 # ============================================================================================ data
+def _bundle_worker(folder, files, bbox, q):  # pragma: no cover - runs in a subprocess
+    """Write a project data bundle (JSON parsing and gzip are CPU-heavy: keep them off the GUI)."""
+    try:
+        from osm.bundle import write_bundle
+        q.put(("done", write_bundle(folder, files, bbox)))
+    except Exception as ex:  # noqa: BLE001
+        q.put(("error", f"{type(ex).__name__}: {ex}"))
+
+
 def _pbf_worker(path, bbox, groups, q):  # pragma: no cover - runs in a subprocess
     """Runs in a spawned process: the extraction is Python-heavy and would stall the GUI otherwise."""
     try:
@@ -48,7 +57,10 @@ class DataStatus:
 
 
 class DataManager:
-    """Finds cached data for a bbox and fetches missing groups (Overpass or a local PBF)."""
+    """Finds cached data for a bbox and fetches what is missing (Overpass or a local PBF).
+
+    A region may be covered by several cached pieces; only the uncovered rectangles are downloaded
+    (see overpass.plan)."""
 
     def __init__(self, settings: AppSettings, log):
         self.settings = settings
@@ -65,28 +77,27 @@ class DataManager:
         threading.Thread(target=self._loop, name="data-loader", daemon=True).start()
 
     # ------------------------------------------------------------------ queries (GUI thread)
-    def files_for(self, bbox, groups) -> tuple[dict[str, str], list[str]]:
-        """Cached files for each group ({group: path}) and the list of missing groups (memoized)."""
+    def files_for(self, bbox, groups) -> tuple[dict[str, list[str]], list[str]]:
+        """Cached pieces per group ({group: [paths]}) and the groups not fully covered (memoized)."""
         key = (tuple(bbox), tuple(groups), self.version)
         hit = self._memo.get(key)
         if hit is not None and time.time() - hit[0] < 3.0:
             return hit[1]
-        res = self._scan(bbox, groups)
+        plans = self._plan(bbox, groups)
+        res = ({g: [str(p) for p in paths] for g, (paths, _r) in plans.items() if paths},
+               [g for g, (_p, rects) in plans.items() if rects])
         if len(self._memo) > 64:
             self._memo.clear()
         self._memo[key] = (time.time(), res)
         return res
 
+    def invalidate(self):
+        """Forget memoized lookups (after files were added to the cache from elsewhere)."""
+        self._memo.clear()
+
     @staticmethod
-    def _scan(bbox, groups) -> tuple[dict[str, str], list[str]]:
-        files, missing = {}, []
-        for g in groups:
-            p = overpass.find_cached(g, bbox)
-            if p is None:
-                missing.append(g)
-            else:
-                files[g] = str(p)
-        return files, missing
+    def _plan(bbox, groups) -> dict[str, tuple[list, list]]:
+        return {g: overpass.plan(g, bbox) for g in groups}
 
     def pbf_files(self) -> list[str]:
         return [p for p in self.settings.pbf_files if os.path.isfile(p)]
@@ -124,13 +135,14 @@ class DataManager:
                     self._cv.wait()
                 bbox, groups = self._want
                 self._want = None
-            files, missing = self._scan(bbox, groups)
+            plans = self._plan(bbox, groups)
+            missing = {g: rects for g, (_paths, rects) in plans.items() if rects}
             if not missing:
                 continue
             self._cancel.clear()
             st = self.status
             st.busy, st.error, st.bytes, st.started = True, "", 0, time.time()
-            st.groups = missing
+            st.groups = list(missing)
             try:
                 src = self.pbf_for(bbox)
                 if src is not None:
@@ -155,7 +167,8 @@ class DataManager:
             finally:
                 st.busy = False
 
-    def _from_overpass(self, bbox, missing):
+    def _from_overpass(self, bbox, missing: dict[str, list[tuple]]):
+        """Download only the uncovered rectangles; groups missing the same rectangle share a query."""
         st = self.status
         st.source = "Overpass API"
 
@@ -164,17 +177,43 @@ class DataManager:
 
         def say(m):
             st.message = m
-        # Small areas: one combined query (one wait in the server queue). Large areas: one query per group,
-        # so each stays within the server's per-query limits and progress is visible group by group.
-        big = (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]) > 0.004  # ~ > 30 km^2: one query per group
-        if big:
-            for g in missing:
-                say(f"Requesting {GROUP_LABELS[g]}…")
-                overpass.download(g, bbox, self.settings.overpass_url, prog, say, self._cancel)
-                self.version += 1
-        else:
-            say(f"Requesting {len(missing)} layer group(s)…")
-            overpass.download_groups(missing, bbox, self.settings.overpass_url, prog, say, self._cancel)
+        by_rect: dict[tuple, list[str]] = {}
+        for g, rects in missing.items():
+            for r in rects:
+                by_rect.setdefault(tuple(round(v, 6) for v in r), []).append(g)
+        partial = any(r != tuple(round(v, 6) for v in bbox) for r in by_rect)
+        if partial:
+            self.log(f"Using cached data; downloading {len(by_rect)} missing area(s) only")
+        for i, (rect, groups) in enumerate(by_rect.items(), 1):
+            part = f" (area {i}/{len(by_rect)})" if len(by_rect) > 1 else ""
+            # Small areas: one combined query (one wait in the server queue). Large areas: one query
+            # per group, so each stays within the server's per-query limits and progress is visible.
+            if (rect[2] - rect[0]) * (rect[3] - rect[1]) > 0.004:  # ~ > 30 km^2
+                for g in groups:
+                    say(f"Requesting {GROUP_LABELS[g]}{part}…")
+                    overpass.download(g, rect, self.settings.overpass_url, prog, say, self._cancel)
+                    self.version += 1
+            else:
+                say(f"Requesting {len(groups)} layer group(s){part}…")
+                overpass.download_groups(groups, rect, self.settings.overpass_url, prog, say, self._cancel)
+
+    def save_bundle(self, folder: str, files: dict[str, list[str]], bbox):
+        """Store the project's map data with the project, in the background."""
+        def run():
+            ctx = mp.get_context("spawn")
+            q = ctx.Queue()
+            proc = ctx.Process(target=_bundle_worker, args=(folder, files, bbox, q), daemon=True)
+            proc.start()
+            try:
+                kind, val = q.get(timeout=600)
+            except queue.Empty:
+                kind, val = "error", "timed out"
+            proc.join(timeout=5)
+            if kind == "done":
+                self.log(f"Saved the map data with the project ({val / 1e6:.1f} MB)")
+            else:
+                self.log(f"Saving the map data failed: {val}", error=True)
+        threading.Thread(target=run, name="bundle-writer", daemon=True).start()
 
     def _from_pbf(self, path, bbox):
         st = self.status

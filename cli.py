@@ -21,13 +21,10 @@ from render.layout import map_aspect
 from render.renderer import Renderer
 
 
-def _fetch(bbox, groups, settings: AppSettings) -> dict[str, str]:
-    """Cached files for `groups`, loading missing ones like the GUI does (local PBF first)."""
-    files = {}
-    missing = []
-    for g in groups:
-        p = overpass.find_cached(g, bbox)
-        (missing.append(g) if p is None else files.__setitem__(g, str(p)))
+def _fetch(bbox, groups, settings: AppSettings) -> dict[str, list[str]]:
+    """Cached pieces per group, loading what is missing like the GUI does (local PBF first, then only
+    the uncovered rectangles from Overpass)."""
+    missing = {g: rects for g in groups for rects in [overpass.plan(g, bbox)[1]] if rects}
     if missing:
         src = None
         if settings.data_source != "overpass" and pbf.available():
@@ -39,13 +36,16 @@ def _fetch(bbox, groups, settings: AppSettings) -> dict[str, str]:
             cov = pbf.coverage(src)
             if cov:
                 big = (max(big[0], cov[0]), max(big[1], cov[1]), min(big[2], cov[2]), min(big[3], cov[3]))
-            out = pbf.extract(src, big, progress=lambda m: print("  " + m, flush=True))
+            pbf.extract(src, big, progress=lambda m: print("  " + m, flush=True))
         else:
-            print(f"Downloading {', '.join(missing)} from Overpass …", flush=True)
-            out = overpass.download_groups(missing, bbox, settings.overpass_url,
-                                           status=lambda m: print("  " + m, flush=True))
-        files.update({g: str(p) for g, p in out.items() if g in groups})
-    return files
+            by_rect: dict[tuple, list[str]] = {}
+            for g, rects in missing.items():
+                for r in rects:
+                    by_rect.setdefault(tuple(r), []).append(g)
+            for rect, gs in by_rect.items():
+                print(f"Downloading {', '.join(gs)} for {rect} from Overpass …", flush=True)
+                overpass.download_groups(gs, rect, settings.overpass_url, status=lambda m: print("  " + m, flush=True))
+    return {g: [str(p) for p in paths] for g in groups for paths in [overpass.plan(g, bbox)[0]] if paths}
 
 
 def main(argv: list[str] | None = None):
@@ -87,7 +87,7 @@ def main(argv: list[str] | None = None):
     bbox = expand_bbox(proj.region.bbox(map_aspect(W, H, proj.style)))
     files = _fetch(bbox, groups_for_layers(proj.layers), settings)
     # The CLI renders in-process: no GUI needs to stay responsive, so no engine process is needed.
-    feats = parse.merge_layers([parse.parse_file(Path(p), g) for g, p in files.items()])
+    feats = parse.merge_layers([parse.parse_file(Path(p), g) for g, ps in files.items() for p in ps])
     t = time.time()
 
     def progress(f, msg):
