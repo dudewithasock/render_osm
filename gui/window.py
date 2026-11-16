@@ -14,6 +14,17 @@ from render import style as S
 from .panels.common import DIM, em
 
 
+def _library_versions() -> str:
+    """Versions of Python and the main libraries, read at runtime (About box)."""
+    import platform
+
+    import numpy as np
+    import skia
+    from imgui_bundle import __version__ as bundle_version
+    return (f"Python {platform.python_version()} · imgui-bundle {bundle_version} (Dear ImGui {imgui.get_version()})\n"
+            f"skia-python {getattr(skia, '__version__', '?')} · OpenCV {cv2.__version__} · numpy {np.__version__}")
+
+
 class WindowMixin:
     """Mixed into App: everything that builds the window around the panels."""
 
@@ -46,6 +57,7 @@ class WindowMixin:
         imgui.same_line()
         if imgui.button(f"{fa.ICON_FA_FLOPPY_DISK} Export…"):
             self.export_dialog()
+        imgui.set_item_tooltip("Save the image shown in the Map view as it is: the preview, or the full render after\nFull Render (the DPI is scaled with the preview, so the print size stays the same) (Cmd+E)")
         imgui.same_line()
         imgui.text_disabled("|")
         imgui.same_line()
@@ -230,10 +242,12 @@ class WindowMixin:
             imgui.open_popup(f"About {APP_TITLE}")
             self._show_about = False
         if imgui.begin_popup(f"About {APP_TITLE}"):
-            imgui.text(f"{APP_TITLE} {VERSION}")
-            imgui.text_disabled(f"Dear ImGui {imgui.get_version()} via imgui-bundle · skia · OpenCV")
+            imgui.text(f"{APP_TITLE} {VERSION}")  # config.VERSION: the one place the version is set
+            imgui.text_disabled(_library_versions())
+            imgui.separator()
             imgui.text("Map data © OpenStreetMap contributors, ODbL.")
             imgui.text_link_open_url("openstreetmap.org/copyright", "https://www.openstreetmap.org/copyright")
+            imgui.text("Map fonts: SIL Open Font License (render/fonts).")
             imgui.end_popup()
 
     def show_gui(self):
@@ -302,6 +316,8 @@ class WindowMixin:
         imgui.spacing()
         if imgui.button(f"{fa.ICON_FA_CHECK} Add the credit and export"):
             self.project.style["attribution"] = True
+            # The image on screen has no credit yet: re-render it (same quality), then save.
+            self._export_rerender = self.image is not None
             imgui.close_current_popup()
             self.export_dialog()
         imgui.set_item_default_focus()

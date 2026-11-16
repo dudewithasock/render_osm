@@ -67,6 +67,7 @@ class DataManager:
         self.log = log
         self.status = DataStatus()
         self.version = 0  # bumps whenever new data lands in the cache
+        self.generation = 0  # bumps on invalidate(): the cache changed outside the downloader
         # files_for() is called every frame by the panels; listing the cache folder each time is wasteful,
         # so results are memoized for a few seconds (and invalidated by `version`).
         self._memo: dict = {}
@@ -77,13 +78,16 @@ class DataManager:
         threading.Thread(target=self._loop, name="data-loader", daemon=True).start()
 
     # ------------------------------------------------------------------ queries (GUI thread)
-    def files_for(self, bbox, groups) -> tuple[dict[str, list[str]], list[str]]:
-        """Cached pieces per group ({group: [paths]}) and the groups not fully covered (memoized)."""
-        key = (tuple(bbox), tuple(groups), self.version)
+    def files_for(self, bbox, groups, core=None) -> tuple[dict[str, list[str]], list[str]]:
+        """Cached pieces per group ({group: [paths]}) and the groups not fully covered (memoized).
+
+        `bbox` is the padded area to load, `core` the region inside it: gaps only in the margin do
+        not make a group "missing" (see overpass.plan)."""
+        key = (tuple(bbox), tuple(core or ()), tuple(groups), self.version)
         hit = self._memo.get(key)
         if hit is not None and time.time() - hit[0] < 3.0:
             return hit[1]
-        plans = self._plan(bbox, groups)
+        plans = self._plan(bbox, groups, core)
         res = ({g: [str(p) for p in paths] for g, (paths, _r) in plans.items() if paths},
                [g for g, (_p, rects) in plans.items() if rects])
         if len(self._memo) > 64:
@@ -92,12 +96,13 @@ class DataManager:
         return res
 
     def invalidate(self):
-        """Forget memoized lookups (after files were added to the cache from elsewhere)."""
+        """Forget memoized lookups (after files were added to or deleted from the cache elsewhere)."""
         self._memo.clear()
+        self.generation += 1
 
     @staticmethod
-    def _plan(bbox, groups) -> dict[str, tuple[list, list]]:
-        return {g: overpass.plan(g, bbox) for g in groups}
+    def _plan(bbox, groups, core=None) -> dict[str, tuple[list, list]]:
+        return {g: overpass.plan(g, bbox, core=core) for g in groups}
 
     def pbf_files(self) -> list[str]:
         return [p for p in self.settings.pbf_files if os.path.isfile(p)]
@@ -111,12 +116,13 @@ class DataManager:
                 return p
         return None
 
-    def request(self, bbox, groups: list[str]):
+    def request(self, bbox, groups: list[str], core=None):
         """Ask the worker to load missing groups for bbox; a newer request replaces a pending one."""
+        want = (tuple(bbox), tuple(groups), tuple(core) if core else None)
         with self._cv:
-            if self._want == (bbox, tuple(groups)):
+            if self._want == want:
                 return
-            self._want = (bbox, tuple(groups))
+            self._want = want
             self._cv.notify()
 
     def cancel(self):
@@ -133,9 +139,9 @@ class DataManager:
             with self._cv:
                 while self._want is None:
                     self._cv.wait()
-                bbox, groups = self._want
+                bbox, groups, core = self._want
                 self._want = None
-            plans = self._plan(bbox, groups)
+            plans = self._plan(bbox, groups, core)
             missing = {g: rects for g, (_paths, rects) in plans.items() if rects}
             if not missing:
                 continue

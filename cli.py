@@ -21,10 +21,10 @@ from render.layout import map_aspect
 from render.renderer import Renderer
 
 
-def _fetch(bbox, groups, settings: AppSettings) -> dict[str, list[str]]:
+def _fetch(bbox, groups, settings: AppSettings, core=None) -> dict[str, list[str]]:
     """Cached pieces per group, loading what is missing like the GUI does (local PBF first, then only
-    the uncovered rectangles from Overpass)."""
-    missing = {g: rects for g in groups for rects in [overpass.plan(g, bbox)[1]] if rects}
+    the uncovered rectangles from Overpass; gaps only in the margin around `core` are left out)."""
+    missing = {g: rects for g in groups for rects in [overpass.plan(g, bbox, core=core)[1]] if rects}
     if missing:
         src = None
         if settings.data_source != "overpass" and pbf.available():
@@ -89,8 +89,9 @@ def main(argv: list[str] | None = None):
               file=sys.stderr)
 
     W, H = proj.output.width, proj.output.height
-    bbox = expand_bbox(proj.region.bbox(map_aspect(W, H, proj.style)))
-    files = _fetch(bbox, groups_for_layers(proj.layers), settings)
+    core = proj.region.bbox(map_aspect(W, H, proj.style))
+    bbox = expand_bbox(core)
+    files = _fetch(bbox, groups_for_layers(proj.layers), settings, core)
     # The CLI renders in-process: no GUI needs to stay responsive, so no engine process is needed.
     feats = parse.merge_layers([parse.parse_file(Path(p), g) for g, ps in files.items() for p in ps])
     t = time.time()

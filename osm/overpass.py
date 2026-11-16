@@ -160,12 +160,26 @@ def uncovered(bbox, covers: list[tuple]) -> list[tuple]:
     return [r for r in rects if r[2] - r[0] > 1e-7 and r[3] - r[1] > 1e-7]
 
 
-def plan(group: str, bbox, max_area_ratio: float = 40.0) -> tuple[list[Path], list[tuple]]:
+# Gaps narrower than this (degrees, ~20 m) inside the region are rounding at piece borders.
+_MIN_GAP = 2e-4
+
+
+def _needed(rect, core) -> bool:
+    """Whether a missing rectangle overlaps the region itself, not only the margin around it."""
+    i = _intersect(rect, core)
+    return i is not None and i[2] - i[0] > _MIN_GAP and i[3] - i[1] > _MIN_GAP
+
+
+def plan(group: str, bbox, max_area_ratio: float = 40.0, core=None) -> tuple[list[Path], list[tuple]]:
     """Cached files that together cover `bbox` (newest first) and the rectangles still missing.
 
     Greedy set cover: repeatedly take the cached piece that covers most of the still-missing
     area. Pieces much larger than the request are skipped (parsing them would cost more than a
-    small download)."""
+    small download).
+
+    `core` is the region inside the padded `bbox`. With it, gaps that lie only in the margin do
+    not count as missing: the region renders completely without them, and downloading a thin
+    strip of margin (e.g. after the map's aspect ratio changed slightly) is not worth a request."""
     want = bbox_area(bbox)
     cands = [(b, p, t) for b, p, t in cached_pieces(group)
              if _intersect(b, bbox) and (want <= 0 or bbox_area(b) / want <= max_area_ratio)]
@@ -183,6 +197,8 @@ def plan(group: str, bbox, max_area_ratio: float = 40.0) -> tuple[list[Path], li
         chosen.append(best)
         missing = uncovered(bbox, [c[0] for c in chosen])
     chosen.sort(key=lambda c: -c[2])  # newest first: de-duplication keeps the newest version
+    if core is not None:
+        missing = [m for m in missing if _needed(m, core)]
     return [c[1] for c in chosen], missing
 
 

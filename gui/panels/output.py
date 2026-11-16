@@ -67,7 +67,8 @@ class OutputPanel:
                 st.preview_scale = val
                 app.on_output_changed()
         help_marker("Previews are rendered at a fraction of the final size (everything scales "
-                    "proportionally, so the look is the same). Export always renders at 100 %.")
+                    "proportionally, so the look is the same). Export saves the image on screen: "
+                    "use Full Render first for the final resolution.")
         _, st.auto_render = imgui.checkbox("Re-render automatically on changes", st.auto_render)
         bw = (imgui.get_content_region_avail().x - imgui.get_style().item_spacing.x) / 2
         if imgui.button(f"{fa.ICON_FA_PLAY} Preview", ImVec2(bw, 0)):
@@ -85,10 +86,16 @@ class OutputPanel:
         imgui.separator_text(f"{fa.ICON_FA_DOWNLOAD} Export")
         if imgui.button(f"{fa.ICON_FA_FLOPPY_DISK} Export image…  (Cmd+E)", ImVec2(-1, 0)):
             app.export_dialog()
-        if app.export_job is not None:
+        imgui.set_item_tooltip("Save the image shown in the Map view as it is: the preview, or the full render after\nFull Render (the DPI is scaled with the preview, so the print size stays the same)")
+        if app.image is not None:
+            kind = "full render" if app.image_scale >= 0.999 else f"preview at {app.image_scale * 100:.0f} %"
+            h, w = app.image.shape[:2]
+            imgui.text_disabled(f"Exports the {kind}: {w}×{h} px")
+        if app.export_busy():
             imgui.progress_bar(app.export_progress, ImVec2(-em(5), 0), app.export_msg)
-            imgui.same_line()
-            if imgui.button(f"{fa.ICON_FA_STOP}##cancelx"):
-                app.engine.cancel_export()
+            if app.export_job is not None:  # only a render can be cancelled; saving is quick
+                imgui.same_line()
+                if imgui.button(f"{fa.ICON_FA_STOP}##cancelx"):
+                    app.engine.cancel_export()
         if app.last_info:
             imgui.text_disabled(app.last_info)
