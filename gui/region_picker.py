@@ -13,6 +13,7 @@ from imgui_bundle import ImVec2, imgui
 
 from config import TILE_SERVERS
 
+from .panels.common import fmt_bytes
 from .services import LRU, TileManager
 from .texture import Texture
 
@@ -81,9 +82,15 @@ class RegionPicker:
         """Center the view on the current region with a comfortable zoom."""
         self._needs_frame = True
 
+    def frame_bbox(self, bbox):
+        """Center the view on any (s, w, n, e) box, e.g. a cached area."""
+        self._frame_target = tuple(bbox)
+        self._needs_frame = True
+
     def _do_frame(self):
+        target, self._frame_target = getattr(self, "_frame_target", None), None
         r = self.app.project.region
-        (s, w, n, e) = r.bbox(self.app.map_aspect())
+        (s, w, n, e) = target or r.bbox(self.app.map_aspect())
         x0, y1 = lonlat_to_world(w, s)
         x1, y0 = lonlat_to_world(e, n)
         self.cx, self.cy = (x0 + x1) / 2, (y0 + y1) / 2
@@ -141,6 +148,9 @@ class RegionPicker:
         asp = self.app.map_aspect()
         imgui.same_line()
         imgui.text_disabled(f"Region {r.width_km:.2f} × {r.width_km * asp:.2f} km")
+        imgui.same_line()
+        _, self.app.settings.show_cached_areas = imgui.checkbox("Cached areas", self.app.settings.show_cached_areas)
+        imgui.set_item_tooltip("Outline the areas whose map data is already cached (no download needed)")
 
     def gui(self):
         self.toolbar()
@@ -163,6 +173,7 @@ class RegionPicker:
                            _col(0.86, 0.86, 0.84))
         self._animate(io)
         self._draw_tiles(dl)
+        self._draw_cached(dl)
         self._draw_region(dl)
         self._interact(io, hovered, active)
         self._attribution(dl)
@@ -231,6 +242,28 @@ class RegionPicker:
                         dl.add_image(ptex.ref, p0, p1, ImVec2(u0, v0), ImVec2(u0 + 1 / k, v0 + 1 / k))
                         break
         self.tiles.wanted = wanted
+
+    def _draw_cached(self, dl):
+        """Outline the areas whose map data is cached: rendering there needs no download."""
+        if not self.app.settings.show_cached_areas:
+            return
+        line, fill = _col(0.13, 0.5, 0.85, 0.9), _col(0.13, 0.5, 0.85, 0.06)
+        o, size = self._origin, self._size
+        for a in self.app.cache_panel.areas():
+            s, w, n, e = a.bbox
+            p0 = self.w2s(*lonlat_to_world(w, n))
+            p1 = self.w2s(*lonlat_to_world(e, s))
+            if p1.x < o.x or p0.x > o.x + size.x or p1.y < o.y or p0.y > o.y + size.y or p1.x - p0.x < 3:
+                continue  # off-screen or too small to see
+            dl.add_rect_filled(p0, p1, fill)
+            dl.add_rect(p0, p1, line, 0.0, 1.5)
+            if p1.x - p0.x > 110 and p1.y - p0.y > 30:
+                txt = f"cached · {fmt_bytes(a.size)}"
+                ts = imgui.calc_text_size(txt)
+                t0 = ImVec2(p0.x + 4, p1.y - ts.y - 4)
+                dl.add_rect_filled(ImVec2(t0.x - 2, t0.y - 1), ImVec2(t0.x + ts.x + 2, t0.y + ts.y + 1),
+                                   _col(1, 1, 1, 0.7), 2.0)
+                dl.add_text(t0, line, txt)
 
     def _draw_region(self, dl):
         a, b = self.region_rect()

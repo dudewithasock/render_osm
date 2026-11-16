@@ -38,10 +38,12 @@ def em(n: float) -> float:
 
 
 def fmt_bytes(n: int) -> str:
-    """Download sizes for the status display."""
+    """Human-readable byte counts (downloads, cache sizes)."""
     if n < 1024 * 1024:
         return f"{n / 1024:.0f} kB"
-    return f"{n / 1024 / 1024:.1f} MB"
+    if n < 1024 ** 3:
+        return f"{n / 1024 / 1024:.1f} MB"
+    return f"{n / 1024 ** 3:.2f} GB"
 
 
 def short_path(path: str, max_len: int = 42) -> str:

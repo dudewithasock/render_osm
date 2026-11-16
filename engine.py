@@ -36,15 +36,17 @@ def _worker_main(cmd_q, res_q, current_preview, export_cancel):  # pragma: no co
 
     def load(files: dict[str, str]):
         dicts = []
-        for group, path in files.items():
-            key = f"{group}|{path}"
-            if key in parsed:
-                parsed.move_to_end(key)
-            else:
-                parsed[key] = parse.parse_file(Path(path), group)
-                while len(parsed) > 40:
-                    parsed.popitem(last=False)
-            dicts.append(parsed[key])
+        for group, paths in files.items():
+            # a group may come from several cache pieces; merge_layers drops their duplicates
+            for path in ([paths] if isinstance(paths, str) else paths):
+                key = f"{group}|{path}"
+                if key in parsed:
+                    parsed.move_to_end(key)
+                else:
+                    parsed[key] = parse.parse_file(Path(path), group)
+                    while len(parsed) > 40:
+                        parsed.popitem(last=False)
+                dicts.append(parsed[key])
         return parse.merge_layers(dicts)
 
     while True:

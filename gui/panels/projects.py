@@ -39,10 +39,14 @@ class ProjectsPanel:
         if imgui.button(f"{fa.ICON_FA_FLOPPY_DISK} Save"):
             app.save_project()
         if imgui.is_item_hovered():
-            imgui.set_tooltip("Save region, layers, style, output size and the current render (⌘S)")
+            imgui.set_tooltip("Save region, layers, style, output size and the current render (Cmd+S)")
         imgui.same_line()
         if imgui.button("Save as new"):
             app.save_project(as_new=True)
+        imgui.same_line()
+        _, app.settings.store_project_data = imgui.checkbox("with map data", app.settings.store_project_data)
+        imgui.set_item_tooltip("Also store the project's OSM data (cropped to the region, gzip-compressed) in its\n"
+                               "folder, so the project opens offline and on other machines without downloading.")
         imgui.same_line()
         if imgui.button(f"{fa.ICON_FA_FOLDER_OPEN} Open…"):
             app.open_project_dialog()

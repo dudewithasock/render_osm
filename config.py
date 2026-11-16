@@ -89,6 +89,10 @@ class AppSettings:
     pan_speed: float = 1.0
     auto_render: bool = True
     auto_fetch: bool = True
+    # Save the project's map data (cropped, gzipped) in its folder: projects then open offline.
+    store_project_data: bool = True
+    # Draw the outlines of cached areas in the Region Picker (Cache panel / picker toolbar toggle).
+    show_cached_areas: bool = True
     preview_scale: float = 0.5
     recent_projects: list = field(default_factory=list)
     # "auto": use a local .osm.pbf when one covers the region, otherwise Overpass

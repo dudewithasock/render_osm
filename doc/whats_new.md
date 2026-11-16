@@ -1,0 +1,58 @@
+# What's new
+
+Changes in each release of Render OSM, newest first. For how things work inside, see
+[DESIGN.md](DESIGN.md).
+
+## 0.2.0 (release candidate)
+
+### Smarter caching of map data
+
+* **Moving a region no longer downloads it again.** A region is now put together from all cached
+  pieces that overlap it, and only the parts still missing are downloaded. Nudging or enlarging a
+  region costs a thin strip of new data instead of the whole area. Features on the borders between
+  pieces are loaded only once.
+* **Projects keep their map data.** Saving a project also stores its OSM data in the project folder
+  (`osm/*.json.gz`, cropped to the region and compressed: about 2 MB for a 3 km city center). Opening
+  the project puts the data back into the cache, so the project opens offline, after a cache cleanup
+  and on another computer. Turn it off with *with map data* next to the Save button.
+* **New Cache tab** (bottom dock, next to Projects and Log):
+  * where the OSM data and the map tiles are cached and how much space they take; click a path to
+    open the folder
+  * every cached area with its size, layer groups, download date and the projects that use it
+  * *Show* frames an area in the Region Picker; the trash button deletes it
+  * *Remove stale files* deletes leftovers that are never read again
+* **Cached areas in the Region Picker** are outlined in blue with their size. Toggle them with the
+  *Cached areas* checkbox in the picker's toolbar.
+* The *Layer groups* list in the Region panel marks groups that are only partly cached.
+
+### Region names
+
+* The region name (the map title, the name of new projects and the label in the Region Picker) now
+  follows the region. After you move it, the app looks up the town or district at its center. A name
+  you type stays as it is; clear the field to make it automatic again. Before, the name stayed
+  "Köln" wherever the region went.
+
+### Upgrading from 0.1.0
+
+* The format of the parsed-data cache changed. Your downloaded data is kept and converted again when
+  needed. The old parsed files show up as stale in the Cache tab and can be removed there.
+* Projects saved with 0.1.0 have no map data in their folder. Save them once to add it.
+
+## 0.1.0
+
+The first release: the initial implementation with these core features.
+
+* **Map data** from the Overpass API or from local `.osm.pbf` extracts (e.g. from Geofabrik), cached
+  on disk; place search with Nominatim.
+* **Nine built-in styles**, from clean cartography and blueprint to watercolor, antique engraving,
+  pencil sketch and neon, with about 120 editable parameters and your own saved styles.
+* **Layer filter:** water, nature and land use, buildings, roads, rail, points (trees, traffic signs,
+  stops, POIs) and labels.
+* **Desktop interface** built with Dear ImGui (imgui-bundle): docking layout, a zoomable and scrollable
+  map view with trackpad gestures, a Region Picker on an OSM tile map, and the ImGui demo under Help.
+* **Rendering** in a separate process: quick previews that update as you edit, and a full-resolution
+  render on demand.
+* **Projects:** save and open region, layers, style and output size together with the render, in a
+  thumbnail gallery.
+* **Export** to PNG, JPEG or TIFF up to poster size with DPI information, plus a command-line renderer
+  (`python main.py render …`).

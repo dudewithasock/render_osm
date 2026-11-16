@@ -42,36 +42,38 @@ Design goals, in priority order:
 
 ### 1.1 Module map
 
-| Module | LOC | Responsibility |
+| Module | Lines | Responsibility |
 |---|---:|---|
 | [`main.py`](../main.py) | 19 | Entry point: GUI, or `main.py render …` for the CLI |
-| [`config.py`](../config.py) | 118 | App name and version, per-platform folders, `AppSettings` |
-| [`geo.py`](../geo.py) | 136 | Web Mercator projection, `Region`, `MapFrame` (lon/lat to pixels) |
-| [`engine.py`](../engine.py) | 194 | Render worker process and its client (queues, shared memory) |
-| [`project.py`](../project.py) | 204 | Project model, save/load, size and region presets |
-| [`cli.py`](../cli.py) | 100 | Headless rendering |
-| [`osm/layers.py`](../osm/layers.py) | 288 | Layer catalogue, fetch groups, Overpass selectors, tag classification |
-| [`osm/overpass.py`](../osm/overpass.py) | 198 | Overpass client: queries, retries, per-group disk cache |
-| [`osm/pbf.py`](../osm/pbf.py) | 185 | Extraction from local `.osm.pbf` files (pyosmium) |
-| [`osm/parse.py`](../osm/parse.py) | 351 | Overpass-style JSON to numpy layers, multipolygon assembly |
-| [`render/style.py`](../render/style.py) | 482 | Style parameter schema, presets, colors, user styles |
-| [`render/layout.py`](../render/layout.py) | 42 | Page layout (margins, title band), shared by GUI and renderer |
-| [`render/pathutil.py`](../render/pathutil.py) | 106 | Projection, simplification, culling, numpy to skia path |
-| [`render/paint.py`](../render/paint.py) | 28 | Color and paint helpers |
-| [`render/renderer.py`](../render/renderer.py) | 455 | Render pipeline: areas, water, buildings, points, orchestration |
-| [`render/transport.py`](../render/transport.py) | 137 | Roads and railways (mixin of `Renderer`) |
-| [`render/sea.py`](../render/sea.py) | 85 | Sea polygons from coastlines |
-| [`render/labels.py`](../render/labels.py) | 472 | Label placement and text layout |
-| [`render/frames.py`](../render/frames.py) | 192 | Coordinate grid and frames |
-| [`render/overlays.py`](../render/overlays.py) | 324 | Compass, scale bar, titles, attribution |
-| [`render/fx.py`](../render/fx.py) | 306 | Noise, watercolor, waterlines, patterns, finishing pass |
-| [`gui/app.py`](../gui/app.py) | 450 | Application state, render scheduling, styles, projects |
-| [`gui/window.py`](../gui/window.py) | 314 | Window: toolbar, HUD, menus, status bar, dock layout, runner |
-| [`gui/map_view.py`](../gui/map_view.py) | 251 | Zoomable, scrollable view of the rendered image |
-| [`gui/region_picker.py`](../gui/region_picker.py) | 313 | Slippy map with the editable region rectangle |
-| [`gui/services.py`](../gui/services.py) | 335 | Data loading, place search, tile loading (background) |
-| [`gui/texture.py`](../gui/texture.py) | 69 | numpy to OpenGL textures |
-| [`gui/panels/`](../gui/panels/) | 702 | Region, Layers, Style, Output and Projects panels |
+| [`config.py`](../config.py) | 140 | App name and version, per-platform folders, `AppSettings` |
+| [`geo.py`](../geo.py) | 151 | Web Mercator projection, `Region`, `MapFrame` (lon/lat to pixels) |
+| [`engine.py`](../engine.py) | 218 | Render worker process and its client (queues, shared memory) |
+| [`project.py`](../project.py) | 219 | Project model, save/load, size and region presets |
+| [`cli.py`](../cli.py) | 104 | Headless rendering |
+| [`osm/layers.py`](../osm/layers.py) | 309 | Layer catalogue, fetch groups, Overpass selectors, tag classification |
+| [`osm/overpass.py`](../osm/overpass.py) | 308 | Overpass client: queries, retries, per-group disk cache |
+| [`osm/pbf.py`](../osm/pbf.py) | 204 | Extraction from local `.osm.pbf` files (pyosmium) |
+| [`osm/bundle.py`](../osm/bundle.py) | 97 | Project data bundles: cropped, gzipped copies of the cache in the project folder |
+| [`osm/cache_info.py`](../osm/cache_info.py) | 123 | Cache scan: downloaded areas, sizes, stale files (Cache tab) |
+| [`osm/parse.py`](../osm/parse.py) | 423 | Overpass-style JSON to numpy layers, multipolygon assembly |
+| [`render/style.py`](../render/style.py) | 505 | Style parameter schema, presets, colors, user styles |
+| [`render/layout.py`](../render/layout.py) | 45 | Page layout (margins, title band), shared by GUI and renderer |
+| [`render/pathutil.py`](../render/pathutil.py) | 123 | Projection, simplification, culling, numpy to skia path |
+| [`render/paint.py`](../render/paint.py) | 30 | Color and paint helpers |
+| [`render/renderer.py`](../render/renderer.py) | 490 | Render pipeline: areas, water, buildings, points, orchestration |
+| [`render/transport.py`](../render/transport.py) | 154 | Roads and railways (mixin of `Renderer`) |
+| [`render/sea.py`](../render/sea.py) | 96 | Sea polygons from coastlines |
+| [`render/labels.py`](../render/labels.py) | 514 | Label placement and text layout |
+| [`render/frames.py`](../render/frames.py) | 203 | Coordinate grid and frames |
+| [`render/overlays.py`](../render/overlays.py) | 340 | Compass, scale bar, titles, attribution |
+| [`render/fx.py`](../render/fx.py) | 341 | Noise, watercolor, waterlines, patterns, finishing pass |
+| [`gui/app.py`](../gui/app.py) | 613 | Application state, render scheduling, styles, projects |
+| [`gui/window.py`](../gui/window.py) | 337 | Window: toolbar, HUD, menus, status bar, dock layout, runner |
+| [`gui/map_view.py`](../gui/map_view.py) | 291 | Zoomable, scrollable view of the rendered image |
+| [`gui/region_picker.py`](../gui/region_picker.py) | 374 | Slippy map with the editable region rectangle |
+| [`gui/services.py`](../gui/services.py) | 447 | Data loading, place search, tile loading (background) |
+| [`gui/texture.py`](../gui/texture.py) | 74 | numpy to OpenGL textures |
+| [`gui/panels/`](../gui/panels/) | 979 | Region, Layers, Style, Output, Projects and Cache panels |
 
 Modules are top-level (flat layout) and run from the repository root; sub-packages use relative
 imports internally and absolute imports (`from render import style`) across packages.
@@ -271,9 +273,14 @@ split into per-group cache files.
 * **Combined requests:** all missing groups of a region are fetched in **one** query
   (`download_groups`), then split with `matches_group` into `<group>__<s>_<w>_<n>_<e>.json` files.
   Areas larger than about 30 km² (0.004 deg²) are fetched group by group instead.
-* **Cache lookup:** `find_cached(group, bbox)` scans the cache folder names and returns the smallest
-  cached bbox that contains the request, if it is at most 40× larger. The fetch bbox is the
-  visible bbox plus 8 %, snapped outward to a 0.002° grid, so small pans hit the cache.
+* **Cache lookup and difference fetching:** `plan(group, bbox)` treats the cache files of a group as
+  *pieces* (their bbox is encoded in the file name). A greedy set cover picks the pieces that cover
+  most of the request (skipping pieces more than 40× its size), and `uncovered()` computes what is
+  still missing as a few rectangles. The edges of all pieces split the bbox into grid cells, uncovered
+  cells are merged into runs per row and identical runs of adjacent rows into rectangles. Only those
+  rectangles are downloaded (one combined query per rectangle), so moving a region fetches just the
+  newly exposed strips; nudging a 24 km San Francisco region previously re-downloaded ~340 MB.
+  The fetch bbox is the visible bbox plus 8 %, snapped outward to a 0.002° grid.
 * **Robustness:** streaming to a temporary file with progress callbacks; HTTP 429 means a pause of
   at least 30 s; 502/503/504 trigger exponential backoff (5, 10, 20, 40, 60 s) and then the next
   endpoint; a `remark` with a runtime error at the end of the JSON counts as failure.
@@ -313,6 +320,7 @@ LayerGeo
   flags      (F,) uint8       bridge = 1, tunnel = 2, minor rail = 4
   names      list[str|None]   name tag
   num        (F,) float32     building levels / population
+  ids        (F,) int64       OSM element id * 4 + type (node 0, way 1, relation 2)
 ```
 
 This flat layout makes projection, culling and path building fully vectorized: there is no Python
@@ -322,18 +330,23 @@ loop over features at render time. Details:
   coordinates rounded to 1e-7°); outer rings are oriented counter-clockwise and inner rings
   clockwise, so holes work with **non-zero winding**. This also keeps overlapping features of
   one layer filled, which even-odd filling would turn into holes.
-* **Pickle cache:** the parsed result is stored next to the JSON as `*.v3.pkl` (`PARSE_VERSION`)
+* **Pickle cache:** the parsed result is stored next to the JSON as `*.v4.pkl` (`PARSE_VERSION`)
   and reused while it is newer than the JSON. The pickle refers to the `osm.parse` module path, so
   a module move invalidates it (it is then re-parsed once).
-* `merge_layers()` concatenates layers that appear in several groups.
+* `merge_layers()` concatenates layers from several groups or cache pieces and **drops duplicate
+  elements** by `ids` (a feature crossing a piece border is returned by both queries), keeping the
+  first, i.e. newest, occurrence (`LayerGeo.subset()` rebuilds the offset arrays).
 
 ### 5.5 DataManager (GUI side)
 
 [`gui/services.py`](../gui/services.py) `DataManager` runs a worker thread waiting on a condition
-variable. `request(bbox, groups)` replaces any pending request. For each request it checks the cache
-and loads missing groups from a covering PBF (data source *Auto* or *Local only*) or from Overpass,
-then increments `version`. The version is part of the render signature, so new data triggers a
-re-render. `files_for(bbox, groups)` is memoized for 3 s because the panels call it every frame.
+variable. `request(bbox, groups)` replaces any pending request. For each request it plans the cache
+coverage per group and loads what is missing from a covering PBF (data source *Auto* or *Local only*,
+extracted with generous padding) or, from Overpass, only the uncovered rectangles. Then it increments
+`version`, which is part of the render signature, so new data triggers a re-render.
+`files_for(bbox, groups)` returns `{group: [piece paths]}` plus the groups that are not fully covered
+(partial data is rendered right away) and is memoized for 3 s because the panels call it every frame.
+`save_bundle()` writes a project's data bundle in a background process (§9.1).
 
 ---
 
@@ -374,7 +387,8 @@ sequenceDiagram
 * **Result transfer:** the image goes into `multiprocessing.shared_memory.SharedMemory` (with
   `track=False`, Python 3.13+), and only its name and shape go through the queue. The listener thread
   in the GUI copies it out and unlinks the segment, so the GUI thread never blocks on a pipe.
-* **Data:** the engine keeps up to 40 parsed group files in an LRU, so re-renders skip loading entirely.
+* **Data:** render commands carry `{group: [piece paths]}`; the engine keeps up to 40 parsed pieces in
+  an LRU, so re-renders skip loading entirely, and merges the pieces with de-duplication.
 
 ### 6.2 Coordinate systems and units
 
@@ -779,12 +793,29 @@ returns to the code-defined layout.
   never replaced (`Region.name_auto = False`); clearing the field makes it automatic again. Presets,
   search results and loaded projects count as already named for their position. The project name
   follows while it still equals the old region name.
+* **Cached areas** (toolbar checkbox *Cached areas*, `AppSettings.show_cached_areas`): every
+  downloaded area of the OSM cache is outlined in blue, labelled with its size when large enough
+  on screen. The areas come from the Cache panel's scan (below), so the overlay costs nothing extra.
 
 ### 8.4 Panels, dialogs and textures
 
 * **Panels** ([`gui/panels/`](../gui/panels/)) are small classes with a `gui()` method, called only
   when visible. They mutate `app.project` directly and call change hooks; there is no
   observer/event system, because the signature check notices every change.
+* **Cache panel** ([`gui/panels/cache.py`](../gui/panels/cache.py), *Cache* tab in the bottom dock):
+  * Storage: the OSM data and tile cache folders (click to open), their size and file count.
+  * Cached areas: one row per downloaded area with its size, center, layer groups, download time,
+    and whether the current region or a saved project lies in it; *Show* frames it in the
+    Region Picker, the trash button deletes its files after a confirmation.
+  * *Remove stale files*: old-version parse caches and leftovers of interrupted downloads.
+
+  The cache needs no index: [`osm/cache_info.py`](../osm/cache_info.py) groups the files by the
+  bbox encoded in their names (`<group>__<s>_<w>_<n>_<e>.json`), and all files with the same bbox
+  are one area (one Overpass request, PBF extract or restored project bundle). A scan is a single
+  directory listing with `stat` calls (well under a millisecond for ~100 files). It runs when
+  `DataManager.version` changes or every 5 s while the tab is visible. The tile cache (thousands of
+  small files) is summed up in a background thread. Deleting files calls `DataManager.invalidate()`
+  so the coverage plans are recomputed.
 * **File dialogs** use portable-file-dialogs objects (`pfd.save_file`, `open_file`, `select_folder`).
   They run asynchronously; the app keeps `(dialog, callback)` pairs and polls `ready(0)` every frame.
 * **Textures** ([`gui/texture.py`](../gui/texture.py)): `glTexImage2D` with `GL_RGBA8` from `uint8`
@@ -829,8 +860,14 @@ A project is a folder `<projects_dir>/<slug(name)>/` ([`project.py`](../project.
 * **`style`**: only the parameters that differ from the schema defaults (the Blueprint example has 76
   entries). On load, `resolve()` overlays them on the current defaults. `style_name` names the preset
   or user style the project was based on; *Reset* in the style panel restores that base.
-* **No OSM data is stored.** Reopening a project uses the shared cache, or downloads or extracts the
-  data again. The region, layers and style fully determine the map, given the same OSM data.
+* **Map data bundle** (`osm/`, setting *with map data*, on by default; [`osm/bundle.py`](../osm/bundle.py)):
+  on save, a background process writes `osm/<group>__<s>_<w>_<n>_<e>.json.gz` for every layer group the
+  project uses: the cached pieces merged, de-duplicated, **cropped** to the fetch bbox and gzipped
+  (a 3 km Köln project: 1.9 MB, cut from 242 MB of padded cache pieces). When the project is opened
+  (or restored as the session at start), bundle files are copied into the cache wherever the cache
+  does not already cover their area. This happens synchronously, before the first render request,
+  so no download is started for data that is about to be restored. Projects therefore open offline
+  and on other machines.
 * **Saving:** *Save* writes into the project's folder (or a new slugged folder; `_2`, `_3`, … if
   taken); *Save as new* always creates a new folder.
 * **Loading:** `load_project()` reads `project.json` and `render.png`. The view shows the stored
@@ -848,7 +885,7 @@ Locations on macOS; `RENDER_OSM_HOME=<dir>` moves everything under `<dir>/{confi
 | User styles | `…/RenderOSM/styles/<name>.json` | `{"name", "description", "params": {diffs}}` |
 | PBF folder | `…/RenderOSM/pbf/` and `<repo>/downloads/` | Searched for `*.pbf` at start |
 | Window layout | `~/Library/Application Support/RenderOSM/layout.ini` | Hello ImGui / Dear ImGui ini (window geometry, docking, visibility, theme) |
-| OSM data cache | `~/Library/Caches/RenderOSM/overpass/<group>__<s>_<w>_<n>_<e>.json` (+ `.v3.pkl`) | Overpass JSON per group, pickled `LayerGeo` dicts |
+| OSM data cache | `~/Library/Caches/RenderOSM/overpass/<group>__<s>_<w>_<n>_<e>.json` (+ `.v4.pkl`) | Overpass JSON pieces per group, pickled `LayerGeo` dicts; never pruned automatically, shown and deleted per area in the Cache tab (§8.4) |
 | Tile cache | `~/Library/Caches/RenderOSM/tiles/<server>/<z>/<x>/<y>.png` | Raw tiles |
 
 Exports are written by the engine with Pillow, including DPI metadata (PNG `compress_level=4`, JPEG
@@ -968,6 +1005,11 @@ Good next steps are pytest tests for `parse.assemble_rings`, `pathutil.path_from
    when it is installed, then run the existing scan on the small file.
 7. **Parallel rendering:** render the finishing pass in horizontal bands across a process pool, or
    overlap data loading with rendering.
+
+**Cache housekeeping:** the cache is never pruned automatically. The Cache tab lists the downloaded
+areas and deletes them by hand (plus stale files in one click). An LRU size limit that keeps pieces
+used by saved projects would remove the manual step. Areas fully covered by a newer, larger download
+could also be detected and offered for deletion.
 
 **Feature ideas**
 
