@@ -68,12 +68,12 @@ Design goals, in priority order:
 | [`render/overlays.py`](../render/overlays.py) | 340 | Compass, scale bar, titles, attribution |
 | [`render/fx.py`](../render/fx.py) | 341 | Noise, watercolor, waterlines, patterns, finishing pass |
 | [`gui/app.py`](../gui/app.py) | 613 | Application state, render scheduling, styles, projects |
-| [`gui/window.py`](../gui/window.py) | 337 | Window: toolbar, HUD, menus, status bar, dock layout, runner |
+| [`gui/window.py`](../gui/window.py) | 336 | Window: toolbar, HUD, menus, status bar, dock layout, runner |
 | [`gui/map_view.py`](../gui/map_view.py) | 291 | Zoomable, scrollable view of the rendered image |
-| [`gui/region_picker.py`](../gui/region_picker.py) | 374 | Slippy map with the editable region rectangle |
+| [`gui/region_picker.py`](../gui/region_picker.py) | 439 | Slippy map with the editable region rectangle |
 | [`gui/services.py`](../gui/services.py) | 447 | Data loading, place search, tile loading (background) |
 | [`gui/texture.py`](../gui/texture.py) | 74 | numpy to OpenGL textures |
-| [`gui/panels/`](../gui/panels/) | 979 | Region, Layers, Style, Output, Projects and Cache panels |
+| [`gui/panels/`](../gui/panels/) | 973 | Region, Layers, Style, Output, Projects and Cache panels |
 
 Modules are top-level (flat layout) and run from the repository root; sub-packages use relative
 imports internally and absolute imports (`from render import style`) across packages.
@@ -719,10 +719,10 @@ replaced every full render with a new preview. `request_render()` collects the c
 DataManager for missing groups and sends a render command. Renders start with whatever groups are
 already cached, and a new data version re-renders when downloads finish.
 
-**Docking layout:** `_layout()` defines four splits of the main dock space (bottom 20 %, left 21 %,
-right 25 %, left-bottom 42 %) and the dockable windows: Region and Layers (left, tabbed), Output
-(bottom left), Map and Region Picker (center, tabbed), Style (right), Projects and Log (bottom), plus
-the hidden *Dear ImGui Demo* and *ImPlot Demo*. **The first window added to a dock space becomes its
+**Docking layout:** `_layout()` defines three splits of the main dock space (bottom 20 %, left 21 %,
+right 28 %) and the dockable windows, each group tabbed: Region and Layers (left), Map and Region
+Picker (center), Style and Output (right), Projects, Cache and Log (bottom), plus the hidden
+*Dear ImGui Demo* and *ImPlot Demo*. **The first window added to a dock space becomes its
 active tab.** Hello ImGui saves the user's arrangement to `layout.ini`; *View → Restore Layout*
 returns to the code-defined layout.
 
@@ -796,6 +796,12 @@ returns to the code-defined layout.
 * **Cached areas** (toolbar checkbox *Cached areas*, `AppSettings.show_cached_areas`): every
   downloaded area of the OSM cache is outlined in blue, labelled with its size when large enough
   on screen. The areas come from the Cache panel's scan (below), so the overlay costs nothing extra.
+  The area selected with *Show* in the Cache tab (`CachePanel.selected`) is drawn on top with a thick
+  outline and a white halo, also when the outlines are off. `show_area()` centers it at the current
+  zoom: a short exponential glide when it is within two view sizes, otherwise a jump (a long glide
+  would only request tiles along the way). The highlight pulses for 1.5 s; while the view glides,
+  zooms or pulses, `hello_imgui.request_refresh()` keeps the frame rate up even without input.
+  Panning or zooming by hand cancels a running glide.
 
 ### 8.4 Panels, dialogs and textures
 
@@ -805,22 +811,29 @@ returns to the code-defined layout.
 * **Cache panel** ([`gui/panels/cache.py`](../gui/panels/cache.py), *Cache* tab in the bottom dock):
   * Storage: the OSM data and tile cache folders (click to open), their size and file count.
   * Cached areas: one row per downloaded area with its size, center, layer groups, download time,
-    and whether the current region or a saved project lies in it; *Show* frames it in the
-    Region Picker, the trash button deletes its files after a confirmation.
+    and whether the current region or a saved project lies in it; *Show* selects it (row and
+    picker highlight) and centers the Region Picker on it without changing the zoom; the trash
+    button deletes its files after a confirmation.
   * *Remove stale files*: old-version parse caches and leftovers of interrupted downloads.
+
+  Both sections are stacked and size to their content; the tab scrolls as a whole. There is no
+  Refresh button: the scans below repeat on their own.
 
   The cache needs no index: [`osm/cache_info.py`](../osm/cache_info.py) groups the files by the
   bbox encoded in their names (`<group>__<s>_<w>_<n>_<e>.json`), and all files with the same bbox
   are one area (one Overpass request, PBF extract or restored project bundle). A scan is a single
   directory listing with `stat` calls (well under a millisecond for ~100 files). It runs when
-  `DataManager.version` changes or every 5 s while the tab is visible. The tile cache (thousands of
-  small files) is summed up in a background thread. Deleting files calls `DataManager.invalidate()`
-  so the coverage plans are recomputed.
+  `DataManager.version` changes, or every 5 s while the tab or the picker's outlines are visible.
+  The selection is cleared when its area disappears. The tile cache (thousands of small files) is
+  summed up in a background thread every 30 s. Deleting files calls `DataManager.invalidate()` so
+  the coverage plans are recomputed.
 * **File dialogs** use portable-file-dialogs objects (`pfd.save_file`, `open_file`, `select_folder`).
   They run asynchronously; the app keeps `(dialog, callback)` pairs and polls `ready(0)` every frame.
 * **Textures** ([`gui/texture.py`](../gui/texture.py)): `glTexImage2D` with `GL_RGBA8` from `uint8`
   RGBA, `glGenerateMipmap`; deletion is deferred to the next frame's `collect_garbage()`.
 * **Idling:** Hello ImGui lowers the frame rate to 12 FPS when nothing happens; input events wake it.
+  Animations that run without input (the picker's zoom and glide, the cached-area pulse) call
+  `hello_imgui.request_refresh()` every frame until they finish.
 
 ---
 
@@ -876,15 +889,16 @@ A project is a folder `<projects_dir>/<slug(name)>/` ([`project.py`](../project.
 
 ### 9.2 Other persisted state
 
-Locations on macOS; `RENDER_OSM_HOME=<dir>` moves everything under `<dir>/{config,cache,projects}`.
+Locations on macOS; `RENDER_OSM_HOME=<dir>` moves everything except the window layout under
+`<dir>/{config,cache,projects}`.
 
 | What | Where | Format |
 |---|---|---|
-| App settings | `~/Library/Application Support/RenderOSM/settings.json` | `AppSettings` fields: projects folder, Overpass server, tile server, wheel/zoom/pan behaviour, auto-render, auto-fetch, preview scale, recent projects, data source, PBF files |
+| App settings | `~/Library/Application Support/RenderOSM/settings.json` | `AppSettings` fields: projects folder, Overpass server, tile server, scroll/zoom/pan behaviour, auto-render, auto-fetch, preview scale, recent projects, data source, PBF files, project map data (`store_project_data`), cached-area outlines (`show_cached_areas`) |
 | Session | `…/RenderOSM/session.json` | The current project (same format as `project.json`) plus its folder; restored at start |
 | User styles | `…/RenderOSM/styles/<name>.json` | `{"name", "description", "params": {diffs}}` |
 | PBF folder | `…/RenderOSM/pbf/` and `<repo>/downloads/` | Searched for `*.pbf` at start |
-| Window layout | `~/Library/Application Support/RenderOSM/layout.ini` | Hello ImGui / Dear ImGui ini (window geometry, docking, visibility, theme) |
+| Window layout | `~/Library/Application Support/RenderOSM/layout.ini` | Hello ImGui / Dear ImGui ini (window geometry, docking, visibility, theme). Hello ImGui's config folder is fixed, so `RENDER_OSM_HOME` does not move it; `--frames` test runs use `layout_test.ini` |
 | OSM data cache | `~/Library/Caches/RenderOSM/overpass/<group>__<s>_<w>_<n>_<e>.json` (+ `.v4.pkl`) | Overpass JSON pieces per group, pickled `LayerGeo` dicts; never pruned automatically, shown and deleted per area in the Cache tab (§8.4) |
 | Tile cache | `~/Library/Caches/RenderOSM/tiles/<server>/<z>/<x>/<y>.png` | Raw tiles |
 

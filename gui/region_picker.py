@@ -8,8 +8,9 @@
 from __future__ import annotations
 
 import math
+import time
 
-from imgui_bundle import ImVec2, imgui
+from imgui_bundle import ImVec2, hello_imgui, imgui
 
 from config import TILE_SERVERS
 
@@ -58,6 +59,8 @@ class RegionPicker:
         self.hover_lonlat: tuple[float, float] | None = None
         self.last_frame = -1  # ImGui frame in which the picker was last drawn (-1: never)
         self._needs_frame = True
+        self._pan_target: tuple[float, float] | None = None  # world point the view glides to
+        self._flash_until = 0.0  # the highlighted cached area pulses until then
 
     # ------------------------------------------------------------------------------ transforms
     @property
@@ -82,15 +85,28 @@ class RegionPicker:
         """Center the view on the current region with a comfortable zoom."""
         self._needs_frame = True
 
-    def frame_bbox(self, bbox):
-        """Center the view on any (s, w, n, e) box, e.g. a cached area."""
-        self._frame_target = tuple(bbox)
-        self._needs_frame = True
+    def show_area(self, bbox):
+        """Center the view on an (s, w, n, e) box at the current zoom and make its highlight pulse
+        (Cache tab → Show; the box is highlighted while it is the Cache tab's selection)."""
+        s, w, n, e = bbox
+        x0, y1 = lonlat_to_world(w, s)
+        x1, y0 = lonlat_to_world(e, n)
+        tx, ty = (x0 + x1) / 2, (y0 + y1) / 2
+        self._needs_frame = False      # an explicit Show wins over a pending "center on region"
+        self.anchor, self.target_z = None, self.z  # stop a running zoom animation; the zoom stays
+        # Glide when the area is near (keeps the sense of direction), jump when it is far away:
+        # a long glide would only request tiles all along the way.
+        dist = max(abs(tx - self.cx), abs(ty - self.cy)) * self.scale()
+        if dist < 2 * max(self._size.x, self._size.y):
+            self._pan_target = (tx, ty)
+        else:
+            self.cx, self.cy, self._pan_target = tx, ty, None
+        self._flash_until = time.time() + 1.5
 
     def _do_frame(self):
-        target, self._frame_target = getattr(self, "_frame_target", None), None
         r = self.app.project.region
-        (s, w, n, e) = target or r.bbox(self.app.map_aspect())
+        (s, w, n, e) = r.bbox(self.app.map_aspect())
+        self._pan_target = None
         x0, y1 = lonlat_to_world(w, s)
         x1, y0 = lonlat_to_world(e, n)
         self.cx, self.cy = (x0 + x1) / 2, (y0 + y1) / 2
@@ -180,7 +196,17 @@ class RegionPicker:
         dl.pop_clip_rect()
 
     def _animate(self, io):
-        if abs(self.target_z - self.z) > 1e-4 and self.anchor is not None:
+        if self._pan_target is not None:
+            tx, ty = self._pan_target
+            k = 1.0 - math.exp(-io.delta_time * 10.0)
+            self.cx += (tx - self.cx) * k
+            self.cy += (ty - self.cy) * k
+            if max(abs(tx - self.cx), abs(ty - self.cy)) * self.scale() < 0.5:
+                self.cx, self.cy, self._pan_target = tx, ty, None
+        zooming = abs(self.target_z - self.z) > 1e-4 and self.anchor is not None
+        if zooming or self._pan_target is not None or time.time() < self._flash_until:
+            hello_imgui.request_refresh()  # full frame rate while animating, even without input
+        if zooming:
             k = 1.0 - math.exp(-io.delta_time * 16.0)
             nz = self.z + (self.target_z - self.z) * k
             if abs(self.target_z - nz) < 0.002:
@@ -194,6 +220,7 @@ class RegionPicker:
         self.cy = min(1.0, max(0.0, self.cy))
 
     def zoom_at(self, screen_pt: ImVec2, dz: float):
+        self._pan_target = None
         self.target_z = max(2.0, min(19.0, self.target_z + dz))
         self.anchor = (screen_pt, self.s2w(screen_pt))
 
@@ -244,26 +271,63 @@ class RegionPicker:
         self.tiles.wanted = wanted
 
     def _draw_cached(self, dl):
-        """Outline the areas whose map data is cached: rendering there needs no download."""
-        if not self.app.settings.show_cached_areas:
+        """Outline the areas whose map data is cached (rendering there needs no download), and
+        highlight the area selected in the Cache tab, also when the outlines are switched off."""
+        selected = self.app.cache_panel.selected
+        show_all = self.app.settings.show_cached_areas
+        if not show_all and selected is None:
             return
-        line, fill = _col(0.13, 0.5, 0.85, 0.9), _col(0.13, 0.5, 0.85, 0.06)
-        o, size = self._origin, self._size
+        highlight = None
         for a in self.app.cache_panel.areas():
-            s, w, n, e = a.bbox
-            p0 = self.w2s(*lonlat_to_world(w, n))
-            p1 = self.w2s(*lonlat_to_world(e, s))
-            if p1.x < o.x or p0.x > o.x + size.x or p1.y < o.y or p0.y > o.y + size.y or p1.x - p0.x < 3:
-                continue  # off-screen or too small to see
-            dl.add_rect_filled(p0, p1, fill)
+            if a.bbox == selected:
+                highlight = a  # drawn last, on top of overlapping areas
+            elif show_all:
+                self._draw_area(dl, a, False)
+        if highlight is not None:
+            self._draw_area(dl, highlight, True)
+
+    def _draw_area(self, dl, a, highlight: bool):
+        s, w, n, e = a.bbox
+        p0 = self.w2s(*lonlat_to_world(w, n))
+        p1 = self.w2s(*lonlat_to_world(e, s))
+        o, size = self._origin, self._size
+        if p1.x < o.x or p0.x > o.x + size.x or p1.y < o.y or p0.y > o.y + size.y:
+            return  # off-screen
+        if not highlight:
+            if p1.x - p0.x < 3:
+                return  # too small to see
+            line = _col(0.13, 0.5, 0.85, 0.9)
+            dl.add_rect_filled(p0, p1, _col(0.13, 0.5, 0.85, 0.06))
             dl.add_rect(p0, p1, line, 0.0, 1.5)
             if p1.x - p0.x > 110 and p1.y - p0.y > 30:
-                txt = f"cached · {fmt_bytes(a.size)}"
-                ts = imgui.calc_text_size(txt)
-                t0 = ImVec2(p0.x + 4, p1.y - ts.y - 4)
-                dl.add_rect_filled(ImVec2(t0.x - 2, t0.y - 1), ImVec2(t0.x + ts.x + 2, t0.y + ts.y + 1),
-                                   _col(1, 1, 1, 0.7), 2.0)
-                dl.add_text(t0, line, txt)
+                self._area_label(dl, f"cached · {fmt_bytes(a.size)}", p0, p1, line)
+            return
+        if p1.x - p0.x < 10:  # a tiny area (zoomed far out) still gets a visible marker
+            c = ImVec2((p0.x + p1.x) / 2, (p0.y + p1.y) / 2)
+            p0, p1 = ImVec2(c.x - 5, c.y - 5), ImVec2(c.x + 5, c.y + 5)
+        # Pulse three times after Show (1.5 s), then stay highlighted while selected.
+        left = self._flash_until - time.time()
+        pulse = 0.5 - 0.5 * math.cos(left * 2 * math.pi * 2) if left > 0 else 0.0
+        line = _col(0.02, 0.4, 0.95, 1.0)
+        dl.add_rect_filled(p0, p1, _col(0.02, 0.4, 0.95, 0.14 + 0.12 * pulse))
+        dl.add_rect(p0, p1, _col(1, 1, 1, 0.9), 0.0, 6.0 + 4.0 * pulse)  # white halo: visible on any tile
+        dl.add_rect(p0, p1, line, 0.0, 3.0 + 2.0 * pulse)
+        self._area_label(dl, f"{a.width_km:.1f} × {a.height_km:.1f} km · {fmt_bytes(a.size)}", p0, p1, line,
+                         keep_visible=True)
+
+    def _area_label(self, dl, txt, p0, p1, color, keep_visible=False):
+        """Label in the area's bottom-left corner; keep_visible moves it into the view when the
+        corner is off-screen (a large area seen up close)."""
+        ts = imgui.calc_text_size(txt)
+        x, y = p0.x + 4, p1.y - ts.y - 4
+        if keep_visible:
+            o, size = self._origin, self._size
+            x = max(x, o.x + 6)
+            y = min(y, o.y + size.y - ts.y - 30)  # stay above the attribution
+            if p1.x - p0.x < ts.x + 8 or p1.y - p0.y < ts.y + 8:
+                x, y = p0.x, p1.y + 6  # too small for the label: put it below the area
+        dl.add_rect_filled(ImVec2(x - 2, y - 1), ImVec2(x + ts.x + 2, y + ts.y + 1), _col(1, 1, 1, 0.8), 2.0)
+        dl.add_text(ImVec2(x, y), color, txt)
 
     def _draw_region(self, dl):
         a, b = self.region_rect()
@@ -300,6 +364,7 @@ class RegionPicker:
                     if wy:
                         self.zoom_at(mouse, wy * 0.2 * self.app.settings.zoom_speed)
                 else:
+                    self._pan_target = None
                     s = self.scale()
                     step = 42.0 * self.app.settings.pan_speed
                     self.cx -= wx * step / s
@@ -327,7 +392,7 @@ class RegionPicker:
                 mx, my = self.s2w(mouse)
                 self.mode, self.drag_data = "move", (cx - mx, cy - my)
             else:
-                self.mode = "pan"
+                self.mode, self._pan_target = "pan", None
         if not active:
             self.mode = None
             if hovered:
