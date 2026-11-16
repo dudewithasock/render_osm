@@ -771,6 +771,14 @@ returns to the code-defined layout.
   area and unprojected with the `MapFrame` of the image on screen). Both views record the ImGui frame
   in which they were last drawn, which tells which center tab is showing. The new region is centered
   in Mercator space and is the largest rectangle with the output's aspect ratio that fits the view.
+* **Region name** (shown in the picker's rectangle, the default map title and the name of new projects):
+  automatic names follow the region. `App._auto_name()` waits until the region has not moved for 1.2 s,
+  then asks Nominatim's reverse geocoder (`GeoSearch.reverse`, shared 1 request/s budget, cached per
+  position) for the address at the center and picks the city/town, or the quarter/neighbourhood for
+  regions under 1.2 km. A failed lookup is retried once after 10 s. A name typed in the Name field is
+  never replaced (`Region.name_auto = False`); clearing the field makes it automatic again. Presets,
+  search results and loaded projects count as already named for their position. The project name
+  follows while it still equals the old region name.
 
 ### 8.4 Panels, dialogs and textures
 
@@ -806,7 +814,7 @@ A project is a folder `<projects_dir>/<slug(name)>/` ([`project.py`](../project.
   "name": "Bonn Blueprint",
   "created": "2026-11-14T11:43:20",
   "modified": "2026-11-14T11:43:20",
-  "region": {"center_lat": 50.734, "center_lon": 7.1, "width_km": 2.5, "name": "Bonn"},
+  "region": {"center_lat": 50.734, "center_lon": 7.1, "width_km": 2.5, "name": "Bonn", "name_auto": true},
   "layers": {"sea": true, "water": true, "buildings": true, "trees": false, "...": "..."},
   "style_name": "Blueprint",
   "style": {"background": "#1c4f86", "line_scale": 0.8, "frame.style": "blueprint", "...": "..."},
@@ -814,6 +822,8 @@ A project is a folder `<projects_dir>/<slug(name)>/` ([`project.py`](../project.
 }
 ```
 
+* **`region`**: center, ground width, name, and whether the name is automatic (`name_auto`; files
+  without it load as automatic).
 * **`layers`**: every layer key with its on/off state. On load, unknown keys are ignored and missing
   keys get their defaults.
 * **`style`**: only the parameters that differ from the schema defaults (the Blueprint example has 76
