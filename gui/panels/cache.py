@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from imgui_bundle import ImVec2, hello_imgui, imgui
+from imgui_bundle import ImVec2, ImVec4, hello_imgui, imgui
 from imgui_bundle import icons_fontawesome_6 as fa
 
 from config import OVERPASS_CACHE_DIR, TILE_CACHE_DIR
@@ -15,13 +15,17 @@ from project import PROJECT_FILE
 
 from .common import ACCENT, DIM, GREEN, em, fmt_bytes, help_marker, reveal, short_path
 
+SELECTED_ROW = ImVec4(0.02, 0.4, 0.95, 0.35)  # the Region Picker highlights the area in this blue
+
 
 def _intersects(a, b) -> bool:
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
 class CachePanel:
-    """Storage locations and sizes, cached areas (Show / Delete), stale-file cleanup."""
+    """Storage locations and sizes, cached areas (Show / Delete), stale-file cleanup.
+
+    The area selected with Show is highlighted in the table and in the Region Picker."""
 
     def __init__(self, app):
         self.app = app
@@ -29,6 +33,8 @@ class CachePanel:
         self._version = -1
         self.tiles: tuple[int, int] | None = None
         self._tiles_busy = False
+        self._tiles_at = 0.0
+        self.selected: tuple | None = None  # bbox of the area chosen with Show
         self._projects: list[tuple[str, float, float]] = []
         self._projects_at = 0.0
         self.confirm = None  # area (or "stale") waiting for confirmation
@@ -40,6 +46,8 @@ class CachePanel:
         if force or s is None or self._version != self.app.data.version or time.time() - s.scanned_at > 5:
             self.summary = cache_info.scan()
             self._version = self.app.data.version
+            if self.selected is not None and all(a.bbox != self.selected for a in self.summary.areas):
+                self.selected = None  # deleted (here or by hand)
 
     def areas(self) -> list:
         """Cached areas, also used by the Region Picker to outline them."""
@@ -50,7 +58,7 @@ class CachePanel:
         """Tile cache size in a thread: thousands of small files take a moment to stat."""
         if self._tiles_busy:
             return
-        self._tiles_busy = True
+        self._tiles_busy, self._tiles_at = True, time.time()
 
         def run():
             try:
@@ -75,48 +83,32 @@ class CachePanel:
 
     # ------------------------------------------------------------------ gui
     def gui(self):
+        # Storage on top, the cached areas below. Both sections size to their content and the tab
+        # scrolls as a whole, so nothing is cut off in the short bottom dock.
         self.refresh()
-        if self.tiles is None:
+        if self.tiles is None or time.time() - self._tiles_at > 30:
             self._refresh_tiles()
-        # The panel usually lives in the short, wide bottom dock: storage on the left, the areas table
-        # on the right using the full height. Narrow docks stack the two sections instead.
-        side_by_side = imgui.get_content_region_avail().x > em(60)
-        if side_by_side:
-            imgui.begin_child("##cache_left", ImVec2(em(24), 0))
         self._storage_gui()
-        if side_by_side:
-            imgui.end_child()
-            imgui.same_line()
-            imgui.begin_child("##cache_right", ImVec2(0, 0))
         self._areas_gui()
-        if side_by_side:
-            imgui.end_child()
         self._confirm_popup()
 
     def _storage_gui(self):
-        app = self.app
         s = self.summary
         imgui.separator_text(f"{fa.ICON_FA_HARD_DRIVE} Storage")
-        if imgui.begin_table("##storage", 4, imgui.TableFlags_.sizing_fixed_fit):
-            self._storage_row("OSM data", OVERPASS_CACHE_DIR, s.total_bytes, s.n_files, "files")
-            tb, tn = self.tiles if self.tiles else (None, None)
-            self._storage_row("Map tiles", TILE_CACHE_DIR, tb, tn, "tiles")
-            imgui.end_table()
-        if imgui.button(fa.ICON_FA_ARROWS_ROTATE):
-            self.refresh(force=True)
-            self._refresh_tiles()
-        imgui.set_item_tooltip("Rescan the cache folders")
-        imgui.same_line()
+        if not imgui.begin_table("##storage", 5, imgui.TableFlags_.sizing_fixed_fit):
+            return
+        self._storage_row("OSM data", OVERPASS_CACHE_DIR, s.total_bytes, s.n_files, "files")
+        imgui.table_next_column()
         imgui.begin_disabled(not s.stale)
         label = f"({len(s.stale)}, {fmt_bytes(s.stale_bytes)})" if s.stale else "(none)"
-        if imgui.button(f"{fa.ICON_FA_BROOM} Remove stale files {label}"):
+        if imgui.small_button(f"{fa.ICON_FA_BROOM} Remove stale files {label}"):
             self.confirm = "stale"
         imgui.end_disabled()
         help_marker("Stale files are parse caches written by older versions of the app and leftovers of "
                     "interrupted downloads. They are never used again and can always be removed.")
-        _, app.settings.show_cached_areas = imgui.checkbox("Outline cached areas in the picker",
-                                                           app.settings.show_cached_areas)
-        imgui.set_item_tooltip("Draw the cached areas as blue outlines in the Region Picker")
+        tb, tn = self.tiles if self.tiles else (None, None)
+        self._storage_row("Map tiles", TILE_CACHE_DIR, tb, tn, "tiles")
+        imgui.end_table()
 
     def _areas_gui(self):
         s = self.summary
@@ -144,10 +136,9 @@ class CachePanel:
         fetch = app.fetch_bbox()
         projects = self._project_centers()
         flags = (imgui.TableFlags_.borders_inner_h | imgui.TableFlags_.row_bg | imgui.TableFlags_.resizable |
-                 imgui.TableFlags_.scroll_y | imgui.TableFlags_.sizing_stretch_prop)
-        if not imgui.begin_table("##areas", 7, flags, ImVec2(0, imgui.get_content_region_avail().y)):
+                 imgui.TableFlags_.sizing_stretch_prop)
+        if not imgui.begin_table("##areas", 7, flags):
             return
-        imgui.table_setup_scroll_freeze(0, 1)
         for name, w in (("Area", 1.6), ("Center", 1.6), ("Layer groups", 2.6), ("Data", 0.9),
                         ("Downloaded", 1.4), ("Used by", 2.0), ("", 1.4)):
             imgui.table_setup_column(name, 0, w)
@@ -155,6 +146,8 @@ class CachePanel:
         for i, a in enumerate(areas):
             imgui.push_id(i)
             imgui.table_next_row()
+            if a.bbox == self.selected:  # RowBg1 is meant for selection marking; same blue as in the picker
+                imgui.table_set_bg_color(imgui.TableBgTarget_.row_bg1, imgui.get_color_u32(SELECTED_ROW))
             imgui.table_next_column()
             imgui.text(f"{a.width_km:.1f} × {a.height_km:.1f} km")
             imgui.table_next_column()
@@ -180,10 +173,11 @@ class CachePanel:
                 if imgui.is_item_hovered():  # the column is often too narrow for the names
                     imgui.set_tooltip("Saved projects in this area:\n" + "\n".join(users))
             imgui.table_next_column()
-            if imgui.small_button(f"{fa.ICON_FA_MAP} Show"):
-                app.picker.frame_bbox(a.bbox)
+            if imgui.small_button(f"{fa.ICON_FA_LOCATION_CROSSHAIRS} Show"):
+                self.selected = a.bbox
                 app.show_picker(reframe=False)
-            imgui.set_item_tooltip("Show this area in the Region Picker")
+                app.picker.show_area(a.bbox)
+            imgui.set_item_tooltip("Center the Region Picker on this area (the zoom stays) and highlight it")
             imgui.same_line()
             if imgui.small_button(f"{fa.ICON_FA_TRASH}"):
                 self.confirm = a

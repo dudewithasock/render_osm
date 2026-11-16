@@ -19,11 +19,20 @@ Changes in each release of Render OSM, newest first. For how things work inside,
   * where the OSM data and the map tiles are cached and how much space they take; click a path to
     open the folder
   * every cached area with its size, layer groups, download date and the projects that use it
-  * *Show* frames an area in the Region Picker; the trash button deletes it
+  * *Show* selects an area: the Region Picker centers on it without changing the zoom and
+    highlights it, also when the outlines are switched off; the trash button deletes it
   * *Remove stale files* deletes leftovers that are never read again
 * **Cached areas in the Region Picker** are outlined in blue with their size. Toggle them with the
   *Cached areas* checkbox in the picker's toolbar.
 * The *Layer groups* list in the Region panel marks groups that are only partly cached.
+
+### Layout and smaller changes
+
+* **New default layout:** Output is now a tab next to Style on the right, Region and Layers use the
+  full height on the left, and the bottom dock holds Projects, Cache and Log. A layout you arranged
+  yourself is kept; *View → Restore Layout* switches to the new default.
+* Zooming in the Region Picker stays smooth until the animation ends, also with *Enable idling* on.
+* The empty Map view now points to the renamed *Preview* button.
 
 ### Region names
 

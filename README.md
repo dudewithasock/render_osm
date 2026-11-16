@@ -62,7 +62,7 @@ More: [Blueprint at 100 % zoom with the layer filter](examples/screenshot_layers
 | **Style** | Style preset plus about 120 parameters (colors, widths, patterns, effects, frame and title); save your own styles |
 | **Projects** | Save and load region + layers + style + output together with the render and, optionally, the map data (*with map data*); thumbnail gallery |
 | **Log** | Messages, download and render errors |
-| **Cache** | Where the OSM data and map tiles are cached and how much space they take; the cached areas with size, layer groups, download date and the projects using them; show an area in the picker, delete it, or remove stale files |
+| **Cache** | Where the OSM data and map tiles are cached and how much space they take; the cached areas with size, layer groups, download date and the projects using them; *Show* centers the Region Picker on an area and highlights it; delete areas or remove stale files |
 
 Every panel is dockable: drag tabs to rearrange, and use *View → Restore Layout* to reset.
 **Help → Dear ImGui Demo** opens the full ImGui demo (also *ImPlot Demo*, *Style Editor*, *Metrics*).
