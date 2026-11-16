@@ -10,7 +10,7 @@ import skia
 from geo import format_coord, format_dms
 
 from .frames import draw_frame
-from .labels import make_font
+from .labels import drawable_text, make_font
 from .paint import color4, fill, stroke
 from .style import parse_color
 
@@ -189,6 +189,10 @@ def draw_title(r):
     sub = substitute(str(st["title.subtitle"]), r)
     col = st["title.color"]
     fam = st["title.font"]
+    # The title treatments draw these in the title font (regular, bold, italic): use stand-ins for
+    # characters it lacks.
+    fonts = [make_font(fam, 12, bold=b, italic=i) for b, i in ((False, False), (True, False), (False, True))]
+    text, sub = drawable_text(text, *fonts), drawable_text(sub, *fonts)
     size = float(st["title.size"]) * u
     ls = float(st["title.letter_spacing"])
     tp = fill(col)
@@ -304,14 +308,18 @@ def _title_block(r, text, sub, fam, size, col):
     cell("DATE", substitute("{date}", r), rect.left(), y, bw)
 
 
-def draw_attribution(r):
-    """'© OpenStreetMap contributors': required by the ODbL license when maps are shared."""
-    if not r.st["attribution"]:
-        return
-    lay, u, c = r.lay, r.u, r.c
+# The ODbL asks for a notice that the data comes from OpenStreetMap *and* is available under the
+# ODbL; the copyright page explains both (OSMF attribution guidelines). Prints cannot link, so the
+# address is spelled out.
+ATTRIBUTION = "© OpenStreetMap contributors · openstreetmap.org/copyright"
+
+
+def attribution_layout(r):
+    """(font, x, baseline y, width) of the attribution. Labels reserve this box (labels.py), so it is
+    computed in one place."""
+    lay, u = r.lay, r.u
     font = make_font(r.st["labels.font"], 5.5 * u)
-    text = "© OpenStreetMap contributors"
-    tw = font.measureText(text)
+    tw = font.measureText(ATTRIBUTION)
     x = lay.map_x + lay.map_w - tw - 4 * u
     y = lay.map_y + lay.map_h - 3.5 * u
     if r.st["title.position"] == "block":
@@ -319,10 +327,18 @@ def draw_attribution(r):
         if lay.margin <= 10 * u:
             x = lay.map_x + 4 * u
             y = lay.map_y + lay.map_h - 3.5 * u - (30 * u if r.st["scalebar.show"] else 0)
-    halo = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=1.6 * u)
+    return font, x, y, tw
+
+
+def draw_attribution(r):
+    """The OpenStreetMap credit required by the ODbL when maps are shared, published or sold."""
+    if not r.st["attribution"]:
+        return
+    font, x, y, _ = attribution_layout(r)
+    halo = skia.Paint(AntiAlias=True, Style=skia.Paint.kStroke_Style, StrokeWidth=1.6 * r.u)
     halo.setColor4f(color4(r.st["labels.halo"]))
-    c.drawString(text, x, y, font, halo)
-    c.drawString(text, x, y, font, fill(r.st["labels.color"], 0.8))
+    r.c.drawString(ATTRIBUTION, x, y, font, halo)
+    r.c.drawString(ATTRIBUTION, x, y, font, fill(r.st["labels.color"], 0.8))
 
 
 def draw_overlays(r):

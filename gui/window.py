@@ -11,7 +11,7 @@ from config import APP_NAME, APP_TITLE, VERSION
 from geo import format_coord
 from render import style as S
 
-from .panels.common import em
+from .panels.common import DIM, em
 
 
 class WindowMixin:
@@ -199,6 +199,7 @@ class WindowMixin:
 
     def floating_windows(self):
         """Non-docked tool windows and popups (style editor, metrics, controls, about)."""
+        self._attribution_popup()
         if self._show_style_editor:
             opened, self._show_style_editor = imgui.begin("Dear ImGui Style Editor", self._show_style_editor)
             if opened:
@@ -282,6 +283,37 @@ class WindowMixin:
             shot = hello_imgui.final_app_window_screenshot()
             cv2.imwrite(self._screenshot, cv2.cvtColor(shot, cv2.COLOR_RGB2BGR if shot.shape[2] == 3
                                                        else cv2.COLOR_RGBA2BGR))
+
+    def _attribution_popup(self):
+        """Asked before exporting a map without the OpenStreetMap credit (required by the ODbL)."""
+        title = "Export without the OpenStreetMap credit?"
+        if self._ask_attribution:
+            self._ask_attribution = False
+            imgui.open_popup(title)
+        opened, _ = imgui.begin_popup_modal(title, None, imgui.WindowFlags_.always_auto_resize)
+        if not opened:
+            return
+        imgui.text("The OSM attribution is switched off in this style.")
+        imgui.spacing()
+        imgui.text_colored(DIM, "The map data is © OpenStreetMap contributors, licensed under the Open Database\n"
+                                "License (ODbL). Whenever you share, publish or sell the map, it must credit\n"
+                                "OpenStreetMap: on the image, or next to it (e.g. on the back of a print or in\n"
+                                "the product description).")
+        imgui.spacing()
+        if imgui.button(f"{fa.ICON_FA_CHECK} Add the credit and export"):
+            self.project.style["attribution"] = True
+            imgui.close_current_popup()
+            self.export_dialog()
+        imgui.set_item_default_focus()
+        imgui.same_line()
+        if imgui.button("Export without"):
+            imgui.close_current_popup()
+            self.export_dialog(confirmed=True)
+        imgui.set_item_tooltip("You credit OpenStreetMap next to the image yourself")
+        imgui.same_line()
+        if imgui.button("Cancel"):
+            imgui.close_current_popup()
+        imgui.end_popup()
 
     def _before_exit(self):
         self.save_session()

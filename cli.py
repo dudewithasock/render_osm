@@ -83,6 +83,11 @@ def main(argv: list[str] | None = None):
     if a.dpi:
         proj.output.dpi = a.dpi
 
+    if not proj.style.get("attribution", True):
+        print("Note: the OSM attribution is off in this style. The map data's license (ODbL) requires crediting\n"
+              "      '© OpenStreetMap contributors' next to the image when you share, publish or sell it.",
+              file=sys.stderr)
+
     W, H = proj.output.width, proj.output.height
     bbox = expand_bbox(proj.region.bbox(map_aspect(W, H, proj.style)))
     files = _fetch(bbox, groups_for_layers(proj.layers), settings)

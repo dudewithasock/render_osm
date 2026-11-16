@@ -5,6 +5,7 @@ from imgui_bundle import icons_fontawesome_6 as fa
 from imgui_bundle import imgui
 
 from render import style as S
+from render.typefaces import bundled_families
 
 from .common import em
 
@@ -150,12 +151,20 @@ class StylePanel:
                     imgui.set_keyboard_focus_here()
                 imgui.set_next_item_width(-1)
                 _, self.font_filter = imgui.input_text_with_hint("##ff", "filter fonts…", self.font_filter)
-                for fam in app.font_families():
-                    if self.font_filter and self.font_filter.lower() not in fam.lower():
+                # Bundled fonts first: identical on every computer and free for commercial use.
+                bundled = bundled_families()
+                sections = (("Included with the app · free for commercial use (OFL)", bundled),
+                            ("Installed on this computer · check the license before selling prints",
+                             [f for f in app.font_families() if f not in bundled]))
+                for title, fams in sections:
+                    shown = [f for f in fams if not self.font_filter or self.font_filter.lower() in f.lower()]
+                    if not shown:
                         continue
-                    if imgui.selectable(fam, fam == v)[0]:
-                        st[q.key] = fam
-                        changed = True
+                    imgui.separator_text(title)
+                    for fam in shown:
+                        if imgui.selectable(fam, fam == v)[0]:
+                            st[q.key] = fam
+                            changed = True
                 imgui.end_combo()
         elif q.kind == "text":
             c, nv = imgui.input_text(q.label, str(v))
