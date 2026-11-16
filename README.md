@@ -88,7 +88,9 @@ Shift-drag to draw a new one. The rectangle always has the aspect ratio of the o
 | Picker: double-click | center the region there |
 
 Changes re-render automatically (debounced) at the preview quality you choose (25/50/100 %).
-All sizes scale with the image, so a preview looks like the final export.
+All sizes scale with the image, so a preview looks like the final export. *Export image…* saves
+the image shown in the Map view: click *Full Render* first for the full resolution, or export the
+preview as it is (its DPI is scaled, so it prints at the same size).
 
 ## Styles
 

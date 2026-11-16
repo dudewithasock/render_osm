@@ -84,7 +84,11 @@ def import_bundle(folder: str | Path) -> list[str]:
             continue
         if len(bbox) != 4:
             continue
-        _, missing = plan(group, bbox)
+        # The bundle's bbox includes the load margin (geo.expand_bbox: 8 % per side); only gaps in the
+        # region inside it are worth importing (copying tens of MB to fill a margin strip is not).
+        dy, dx = (bbox[2] - bbox[0]) * 0.06, (bbox[3] - bbox[1]) * 0.06
+        core = (bbox[0] + dy, bbox[1] + dx, bbox[2] - dy, bbox[3] - dx)
+        _, missing = plan(group, bbox, core=core)
         if not missing:
             continue  # the cache already has this area
         OVERPASS_CACHE_DIR.mkdir(parents=True, exist_ok=True)

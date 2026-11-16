@@ -13,7 +13,7 @@ from config import OVERPASS_CACHE_DIR, TILE_CACHE_DIR
 from osm import cache_info
 from project import PROJECT_FILE
 
-from .common import ACCENT, DIM, GREEN, em, fmt_bytes, help_marker, reveal, short_path
+from .common import ACCENT, GREEN, em, fmt_bytes, help_marker, reveal, short_path
 
 SELECTED_ROW = ImVec4(0.02, 0.4, 0.95, 0.35)  # the Region Picker highlights the area in this blue
 
@@ -198,13 +198,21 @@ class CachePanel:
         elif c is not None:
             imgui.text(f"Delete the cached data of the {c.width_km:.1f} × {c.height_km:.1f} km area "
                        f"({fmt_bytes(c.size)})?")
-            imgui.text_colored(ACCENT if _intersects(c.bbox, self.app.fetch_bbox()) else DIM,
-                               "It is downloaded or extracted again when a region needs it. Saved projects\n"
-                               "with map data restore their part when they are opened.")
+            imgui.text_disabled("It is downloaded or extracted again when a region needs it. Saved projects\n"
+                                "with map data restore their part when they are opened.")
+            if _intersects(c.bbox, self.app.region_bbox()):
+                if self.app.has_project_data():
+                    imgui.text_colored(GREEN, "The open project's stored map data is copied back into the "
+                                              "cache right away,\nso the project stays available offline.")
+                else:
+                    imgui.text_colored(ACCENT, "The current region uses this area and the open project has no "
+                                               "stored map data:\nit has to be downloaded again. Save the "
+                                               "project with map data first to keep an offline copy.")
         if imgui.button("Delete", ImVec2(em(6), 0)):
             files = self.summary.stale if c == "stale" else (c.files if c is not None else [])
             freed = cache_info.delete(files)
             self.app.data.invalidate()
+            self.app.restore_project_data(force=True)  # the open project's part comes back offline
             self.refresh(force=True)
             hello_imgui.log(hello_imgui.LogLevel.info, f"Freed {fmt_bytes(freed)} of cache")
             self.confirm = None

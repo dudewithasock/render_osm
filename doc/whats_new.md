@@ -17,8 +17,27 @@ Changes in each release of Render OSM, newest first. For how things work inside,
 * **Export check:** exporting a map with the credit switched off asks first: add the credit, export
   without it (when you credit OpenStreetMap next to the image yourself), or cancel.
 
+### Exporting, previews and offline data
+
+* **Export saves what you see:** *Export image…* saves the image shown in the Map view as it is,
+  the preview or the full render, instead of always rendering at full resolution. A preview is saved
+  with its DPI scaled down, so it prints at the same size. For the final print-quality file, click
+  *Full Render* first. The Output panel shows which image an export will save.
+* **Changing the preview quality re-renders the preview**, in both directions (before, going back
+  to a lower quality kept the sharper image). A full render on screen is still kept.
+* **No downloads for the margin:** the app loads a margin of about 8 % around the region, so
+  features at the edge are complete. Gaps that lie only in this margin, for example after the map's
+  proportions changed slightly, no longer count as missing data. They used to start a download of a
+  thin strip (and keep doing so while Overpass was busy).
+* **Offline first:** when cached data is missing (e.g. after deleting a cached area in the Cache
+  tab), the open project's stored map data is copied back into the cache right away, before any
+  download. *Load missing data* uses it first as well. The delete confirmation tells you whether the
+  open project has such an offline copy.
+
 ### Upgrading from 0.2.0
 
+* Projects saved before 0.2.0, or saved while the *with map data* option was off, have no offline
+  copy of their map data. Save them once (with *with map data* on) to add it.
 * Projects and saved styles from 0.2.0 or earlier switch to the bundled fonts when they are opened
   (Vintage text becomes slightly smaller, so it keeps its size on the map). A font you pick from the
   installed fonts afterwards stays as chosen.

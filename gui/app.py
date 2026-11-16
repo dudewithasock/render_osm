@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -94,6 +95,11 @@ class App(WindowMixin):
         self._frames = frames
         self._pending = None
         self._export_pending = None
+        self._export_rerender = False  # credit just added: re-render before saving the export
+        self._export_waiting: str | None = None  # export path waiting for that render
+        self._export_saving = False
+        self._export_result: tuple[bool, str] | None = None  # set by the saving thread
+        self._restored_key = None
         # automatic region names: last seen region key, when it last changed, last key looked up
         self._name_key = self._named_key = self._region_key()
         self._name_change = 0.0
@@ -130,9 +136,24 @@ class App(WindowMixin):
         o = self.project.output
         return page_layout(o.width, o.height, self.project.style).aspect
 
+    def region_bbox(self):
+        """(s, w, n, e) of the area the map shows."""
+        return self.project.region.bbox(self.map_aspect())
+
     def fetch_bbox(self):
         """The bbox to load: visible region plus margin, snapped (see geo.expand_bbox)."""
-        return expand_bbox(self.project.region.bbox(self.map_aspect()))
+        return expand_bbox(self.region_bbox())
+
+    def map_files(self):
+        """({group: [cached files]}, groups missing in the region) for the current project."""
+        return self.data.files_for(self.fetch_bbox(), groups_for_layers(self.project.layers), self.region_bbox())
+
+    def load_missing_data(self):
+        """Fill the gaps: the open project's stored map data first, then a download (or PBF)."""
+        self.restore_project_data(force=True)
+        files, missing = self.map_files()
+        if missing:
+            self.data.request(self.fetch_bbox(), missing, self.region_bbox())
 
     def pbf_coverage(self, path: str):
         if path not in self._pbf_cov:
@@ -368,12 +389,12 @@ class App(WindowMixin):
             return
         W, H = p.output.width, p.output.height
         Wp, Hp = max(64, int(round(W * scale))), max(64, int(round(H * scale)))
-        bbox = self.fetch_bbox()
-        groups = groups_for_layers(p.layers)
-        files, missing = self.data.files_for(bbox, groups)
+        files, missing = self.map_files()
+        if missing and self.restore_project_data():  # the project's stored data first: offline
+            files, missing = self.map_files()
         self.requested = (csig, scale)
         if missing and (self.settings.auto_fetch or force):
-            self.data.request(bbox, missing)
+            self.data.request(self.fetch_bbox(), missing, self.region_bbox())
         if not files:
             # Nothing cached yet: the finished download bumps the data version, which changes the
             # content signature and triggers the render then.
@@ -385,9 +406,10 @@ class App(WindowMixin):
         self.progress, self.progress_msg = 0.0, "Starting"
 
     def export_dialog(self, confirmed: bool = False):
-        """Choose a file and export at full resolution. With the OSM attribution switched off, the
-        window first asks whether to add it (WindowMixin._attribution_popup calls back with
-        confirmed=True)."""
+        """Choose a file and save the image shown in the Map view, as it is: a preview or a full
+        render (with the DPI scaled, so the print size stays the same). Without an image on screen,
+        the export renders at full resolution. With the OSM attribution switched off, the window
+        first asks whether to add it (WindowMixin._attribution_popup calls back with confirmed=True)."""
         p = self.project
         if not confirmed and not p.style.get("attribution", True):
             self._ask_attribution = True
@@ -399,12 +421,24 @@ class App(WindowMixin):
 
     def _export_to(self, path: str):
         if not path:
+            self._export_rerender = False
             return
         if Path(path).suffix.lower() not in (".png", ".jpg", ".jpeg", ".tif", ".tiff"):
             path += ".png"
+        if self._export_rerender:
+            # The credit was just switched on: the image on screen does not show it yet. Render it at
+            # the quality on screen, then save (see _process_engine).
+            self._export_rerender = False
+            self.request_render(full=self.image is None or self.image_scale >= 0.999, force=True)
+            if self.job is not None:
+                self._export_waiting = path
+                self.export_msg = "Rendering with the credit before saving…"
+                return
+        if self.image is not None:
+            self._save_shown(path)
+            return
         p = self.project
-        bbox = self.fetch_bbox()
-        files, missing = self.data.files_for(bbox, groups_for_layers(p.layers))
+        files, missing = self.map_files()
         if missing:
             log(f"Exporting without missing data groups: {', '.join(missing)}", error=True)
         self.export_job = self.engine.export(files, p.region.to_dict(), p.output.width, p.output.height,
@@ -414,6 +448,33 @@ class App(WindowMixin):
                                 Region.from_dict(p.region.to_dict()), dict(p.style))
         self.export_progress, self.export_msg = 0.0, "Starting export"
         log(f"Exporting {p.output.width}×{p.output.height} px to {path}")
+
+    def _save_shown(self, path: str):
+        """Save the image on screen in a thread (compressing a poster-sized PNG takes seconds)."""
+        img, scale = self.image, self.image_scale
+        dpi = max(1, round(self.project.output.dpi * scale))  # a preview prints at the same size
+        h, w = img.shape[:2]
+        self._export_saving, self._export_result = True, None
+        self.export_progress, self.export_msg = 0.0, f"Saving {Path(path).name}…"
+
+        def run():
+            from engine import _save_image
+            try:
+                _save_image(img, path, dpi)
+                kind = "full render" if scale >= 0.999 else f"preview ({scale * 100:.0f} %)"
+                self._export_result = (True, f"Exported the {kind}, {w}×{h} px at {dpi} dpi, to {path}")
+            except Exception as ex:  # noqa: BLE001
+                self._export_result = (False, f"Export failed: {ex}")
+        threading.Thread(target=run, name="export-writer", daemon=True).start()
+
+    def export_busy(self) -> bool:
+        return self.export_job is not None or self._export_saving or self._export_waiting is not None
+
+    def _poll_export(self):
+        res = self._export_result
+        if res is not None:
+            self._export_result, self._export_saving = None, False
+            log(res[1], error=not res[0])
 
     def _process_engine(self):
         """Handle engine events (progress, stats, results, errors); results of stale jobs are ignored."""
@@ -444,14 +505,21 @@ class App(WindowMixin):
                     self.rendered = (csig, scale)
                     h, w = img.shape[:2]
                     self.last_info = f"Last render: {w}×{h} px in {info.get('render_time', 0):.2f}s"
+                    if self._export_waiting:
+                        path, self._export_waiting = self._export_waiting, None
+                        self._save_shown(path)
             elif t == "cancelled":
                 if job == self.job:
                     self.job = None
+                    if self._export_waiting:
+                        self._export_waiting = None
+                        log("Export cancelled with the render", error=True)
             elif t == "error":
                 if is_export:
                     self.export_job = None
                 if job == self.job or job == -1:
                     self.job = None
+                    self._export_waiting = None
                 log(f"Render error: {m.get('error')}", error=True)
                 if m.get("trace"):
                     print(m["trace"], file=sys.stderr)
@@ -478,12 +546,14 @@ class App(WindowMixin):
             return
         if now - self._last_change <= 0.3:
             return
-        # Nothing to do if the image on screen shows the current content at preview quality or better
-        # (e.g. a full render), or if such a render has already been requested (in flight, waiting for
-        # data, or cancelled by the user, who then decides).
-        want = self.settings.preview_scale - 1e-6
-        shown = self.image is not None and self.rendered[0] == csig and self.rendered[1] >= want
-        coming = self.requested[0] == csig and self.requested[1] >= want
+        # Nothing to do if the image on screen shows the current content as a full render (never
+        # replaced automatically) or as a preview at the current preview quality, or if such a render
+        # has already been requested (in flight, waiting for data, or cancelled by the user, who then
+        # decides). Changing the preview quality therefore re-renders a preview in both directions.
+        def current(scale):
+            return scale >= 0.999 or abs(scale - self.settings.preview_scale) < 1e-6
+        shown = self.image is not None and self.rendered[0] == csig and current(self.rendered[1])
+        coming = self.requested[0] == csig and current(self.requested[1])
         if not shown and not coming:
             self.request_render()
 
@@ -512,7 +582,7 @@ class App(WindowMixin):
             self.projects_panel.refresh()
             log(f"Saved project '{p.name}' to {f}")
             if self.settings.store_project_data:
-                files, missing = self.data.files_for(self.fetch_bbox(), groups_for_layers(p.layers))
+                files, missing = self.map_files()
                 if missing:
                     log(f"Map data not complete for: {', '.join(missing)} (saved what is cached)", error=True)
                 if files:
@@ -538,14 +608,14 @@ class App(WindowMixin):
                 self._show_image(img, scale, (p.output.width, p.output.height), p.region, p.style)
                 self.view.fit()
                 # The saved render matches the saved settings: mark it as up to date (whatever its
-                # resolution) to avoid an immediate, possibly offline, re-render.
+                # resolution, like a full render) to avoid an immediate, possibly offline, re-render.
                 csig = self.content_signature()
-                self.rendered = self.requested = (csig, max(scale, self.settings.preview_scale))
+                self.rendered = self.requested = (csig, 1.0)
                 self._last_sig = csig
         self.picker.frame_region()
         log(f"Opened project '{p.name}'")
 
-    def _import_project_data(self, folder):
+    def _import_project_data(self, folder) -> bool:
         """Copy the project's stored map data into the cache where it is missing.
 
         Synchronous on purpose: it must finish before the first render request, or that request
@@ -554,10 +624,27 @@ class App(WindowMixin):
             imported = bundle.import_bundle(folder)
         except (OSError, ValueError) as ex:
             log(f"Could not read the project's map data: {ex}", error=True)
-            return
+            return False
         if imported:
             self.data.invalidate()
             log(f"Restored map data from the project: {', '.join(imported)}")
+        return bool(imported)
+
+    def has_project_data(self) -> bool:
+        """Whether the open project has its map data stored in its folder (saved with map data)."""
+        return bool(self.project.path) and bool(bundle.bundle_files(self.project.path))
+
+    def restore_project_data(self, force: bool = False) -> bool:
+        """Fill gaps in the cache from the open project's stored map data, e.g. after a cached area
+        was deleted. Tried once per project and cache state (unless forced); True if data came back."""
+        if not self.has_project_data():
+            return False
+        key = (self.project.path, self.data.version, self.data.generation)
+        if key == self._restored_key and not force:
+            return False
+        restored = self._import_project_data(self.project.path)
+        self._restored_key = (self.project.path, self.data.version, self.data.generation)
+        return restored
 
     def open_project_dialog(self):
         self.open_dialog(pfd.open_file("Open project", self.settings.projects_dir,
@@ -586,6 +673,7 @@ class App(WindowMixin):
         """Per-frame housekeeping, called first in every frame (before any window is drawn)."""
         texture.collect_garbage()
         self._process_engine()
+        self._poll_export()
         self._poll_dialogs()
         self._auto_name()
         self._auto_render()

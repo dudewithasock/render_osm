@@ -46,6 +46,7 @@ class WindowMixin:
         imgui.same_line()
         if imgui.button(f"{fa.ICON_FA_FLOPPY_DISK} Export…"):
             self.export_dialog()
+        imgui.set_item_tooltip("Save the image shown in the Map view as it is: the preview, or the full render after\nFull Render (the DPI is scaled with the preview, so the print size stays the same) (Cmd+E)")
         imgui.same_line()
         imgui.text_disabled("|")
         imgui.same_line()
@@ -302,6 +303,8 @@ class WindowMixin:
         imgui.spacing()
         if imgui.button(f"{fa.ICON_FA_CHECK} Add the credit and export"):
             self.project.style["attribution"] = True
+            # The image on screen has no credit yet: re-render it (same quality), then save.
+            self._export_rerender = self.image is not None
             imgui.close_current_popup()
             self.export_dialog()
         imgui.set_item_default_focus()

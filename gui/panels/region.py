@@ -168,7 +168,7 @@ class RegionPanel:
         _, st.auto_fetch = imgui.checkbox("Download missing data automatically", st.auto_fetch)
         ds = app.data.status
         groups = groups_for_layers(app.project.layers)
-        files, missing = app.data.files_for(bbox, groups)  # memoized in DataManager
+        files, missing = app.map_files()  # memoized in DataManager
         if ds.busy:
             if imgui.button(f"{fa.ICON_FA_XMARK} Cancel"):
                 app.data.cancel()
@@ -180,7 +180,9 @@ class RegionPanel:
         else:
             imgui.begin_disabled(not missing)
             if imgui.button(f"{fa.ICON_FA_DOWNLOAD} Load missing data"):
-                app.data.request(bbox, missing)
+                app.load_missing_data()
+            imgui.set_item_tooltip("Restores the project's stored map data first (offline), then extracts\n"
+                                   "the rest from a local .osm.pbf file or downloads it from Overpass")
             imgui.end_disabled()
             imgui.same_line()
             if missing:

@@ -49,11 +49,11 @@ Design goals, in priority order:
 | [`geo.py`](../geo.py) | 151 | Web Mercator projection, `Region`, `MapFrame` (lon/lat to pixels) |
 | [`engine.py`](../engine.py) | 218 | Render worker process and its client (queues, shared memory) |
 | [`project.py`](../project.py) | 222 | Project model, save/load, size and region presets |
-| [`cli.py`](../cli.py) | 109 | Headless rendering |
+| [`cli.py`](../cli.py) | 110 | Headless rendering |
 | [`osm/layers.py`](../osm/layers.py) | 309 | Layer catalogue, fetch groups, Overpass selectors, tag classification |
-| [`osm/overpass.py`](../osm/overpass.py) | 308 | Overpass client: queries, retries, per-group disk cache |
+| [`osm/overpass.py`](../osm/overpass.py) | 324 | Overpass client: queries, retries, per-group disk cache |
 | [`osm/pbf.py`](../osm/pbf.py) | 204 | Extraction from local `.osm.pbf` files (pyosmium) |
-| [`osm/bundle.py`](../osm/bundle.py) | 97 | Project data bundles: cropped, gzipped copies of the cache in the project folder |
+| [`osm/bundle.py`](../osm/bundle.py) | 101 | Project data bundles: cropped, gzipped copies of the cache in the project folder |
 | [`osm/cache_info.py`](../osm/cache_info.py) | 123 | Cache scan: downloaded areas, sizes, stale files (Cache tab) |
 | [`osm/parse.py`](../osm/parse.py) | 423 | Overpass-style JSON to numpy layers, multipolygon assembly |
 | [`render/style.py`](../render/style.py) | 537 | Style parameter schema, presets, colors, user styles |
@@ -68,13 +68,13 @@ Design goals, in priority order:
 | [`render/typefaces.py`](../render/typefaces.py) | 74 | Bundled fonts (render/fonts/, SIL OFL): family → files |
 | [`render/overlays.py`](../render/overlays.py) | 356 | Compass, scale bar, titles, attribution |
 | [`render/fx.py`](../render/fx.py) | 341 | Noise, watercolor, waterlines, patterns, finishing pass |
-| [`gui/app.py`](../gui/app.py) | 620 | Application state, render scheduling, styles, projects |
-| [`gui/window.py`](../gui/window.py) | 368 | Window: toolbar, HUD, menus, status bar, dock layout, runner |
+| [`gui/app.py`](../gui/app.py) | 708 | Application state, render scheduling, styles, projects |
+| [`gui/window.py`](../gui/window.py) | 371 | Window: toolbar, HUD, menus, status bar, dock layout, runner |
 | [`gui/map_view.py`](../gui/map_view.py) | 291 | Zoomable, scrollable view of the rendered image |
 | [`gui/region_picker.py`](../gui/region_picker.py) | 439 | Slippy map with the editable region rectangle |
-| [`gui/services.py`](../gui/services.py) | 447 | Data loading, place search, tile loading (background) |
+| [`gui/services.py`](../gui/services.py) | 453 | Data loading, place search, tile loading (background) |
 | [`gui/texture.py`](../gui/texture.py) | 74 | numpy to OpenGL textures |
-| [`gui/panels/`](../gui/panels/) | 982 | Region, Layers, Style, Output, Projects and Cache panels |
+| [`gui/panels/`](../gui/panels/) | 999 | Region, Layers, Style, Output, Projects and Cache panels |
 
 Modules are top-level (flat layout) and run from the repository root; sub-packages use relative
 imports internally and absolute imports (`from render import style`) across packages.
@@ -285,6 +285,11 @@ split into per-group cache files.
   rectangles are downloaded (one combined query per rectangle), so moving a region fetches just the
   newly exposed strips; nudging a 24 km San Francisco region previously re-downloaded ~340 MB.
   The fetch bbox is the visible bbox plus 8 %, snapped outward to a 0.002° grid.
+* **Margin gaps are not missing:** `plan(group, bbox, core=region_bbox)` drops uncovered rectangles
+  that do not overlap the region itself by more than ~20 m (`_needed`). The margin only completes
+  features at the edge; without this rule a slightly changed map aspect (style or output size)
+  left a thin uncovered strip in the margin, so every render tried to download it, and each
+  download added a thin cached area.
 * **Robustness:** streaming to a temporary file with progress callbacks; HTTP 429 means a pause of
   at least 30 s; 502/503/504 trigger exponential backoff (5, 10, 20, 40, 60 s) and then the next
   endpoint; a `remark` with a runtime error at the end of the JSON counts as failure.
@@ -344,12 +349,14 @@ loop over features at render time. Details:
 ### 5.5 DataManager (GUI side)
 
 [`gui/services.py`](../gui/services.py) `DataManager` runs a worker thread waiting on a condition
-variable. `request(bbox, groups)` replaces any pending request. For each request it plans the cache
+variable. `request(bbox, groups, core)` replaces any pending request. For each request it plans the cache
 coverage per group and loads what is missing from a covering PBF (data source *Auto* or *Local only*,
 extracted with generous padding) or, from Overpass, only the uncovered rectangles. Then it increments
 `version`, which is part of the render signature, so new data triggers a re-render.
-`files_for(bbox, groups)` returns `{group: [piece paths]}` plus the groups that are not fully covered
-(partial data is rendered right away) and is memoized for 3 s because the panels call it every frame.
+`files_for(bbox, groups, core)` returns `{group: [piece paths]}` plus the groups not fully covered
+inside the region `core` (partial data is rendered right away) and is memoized for 3 s because the
+panels call it every frame (`App.map_files()` wraps it for the open project). `invalidate()` clears
+the memo and bumps `generation` when files were added or deleted outside the downloader.
 `save_bundle()` writes a project's data bundle in a background process (§9.1).
 
 ---
@@ -731,12 +738,21 @@ builds the window around it. Hello ImGui calls these callbacks every frame:
 **Auto-render** compares a **content signature**: SHA-1 over region, layers, style, output size and
 the data version, deliberately *without* the render scale. The app remembers `(signature, scale)` of the
 image on screen and of the last request. A change resets a 0.3 s debounce timer; once the signature is
-stable, a preview is requested unless the image on screen already shows this content at preview quality
-**or better**, or such a render was already requested. A full-resolution render therefore stays on screen
-(it counts as an up-to-date preview). Earlier, the scale was part of the signature, and auto-render
-replaced every full render with a new preview. `request_render()` collects the cached files, asks the
-DataManager for missing groups and sends a render command. Renders start with whatever groups are
-already cached, and a new data version re-renders when downloads finish.
+stable, a preview is requested unless the image on screen already shows this content as a **full
+render** or as a preview at the **current preview quality**, or such a render was already requested.
+A full-resolution render therefore stays on screen, and changing the preview quality re-renders the
+preview in both directions. Earlier, the scale was part of the signature, and auto-render replaced
+every full render with a new preview. `request_render()` collects the cached files, restores missing
+data from the open project's bundle (`restore_project_data()`, once per project and cache state),
+asks the DataManager for what is still missing (only when *Download missing data automatically* is
+on, or for an explicit Preview / Full Render) and sends a render command. Renders start with whatever
+groups are already cached, and a new data version re-renders when downloads finish.
+
+**Export** saves the image on screen (`App._save_shown`, in a thread: compressing a poster-sized
+PNG takes seconds), preview or full render, with `dpi × scale` so a preview prints at the same size.
+Only without an image does it render at full resolution in the engine. When the credit was just
+switched on in the attribution question, the image is re-rendered at the same quality first and
+saved when that render arrives (`_export_waiting`).
 
 **Docking layout:** `_layout()` defines three splits of the main dock space (bottom 20 %, left 21 %,
 right 28 %) and the dockable windows, each group tabbed: Region and Layers (left), Map and Region
@@ -832,7 +848,8 @@ returns to the code-defined layout.
   * Cached areas: one row per downloaded area with its size, center, layer groups, download time,
     and whether the current region or a saved project lies in it; *Show* selects it (row and
     picker highlight) and centers the Region Picker on it without changing the zoom; the trash
-    button deletes its files after a confirmation.
+    button deletes its files after a confirmation, which says whether the open project has an
+    offline copy (bundle); that copy is restored into the cache right after the deletion.
   * *Remove stale files*: old-version parse caches and leftovers of interrupted downloads.
 
   Both sections are stacked and size to their content; the tab scrolls as a whole. There is no
@@ -901,9 +918,12 @@ A project is a folder `<projects_dir>/<slug(name)>/` ([`project.py`](../project.
   project uses: the cached pieces merged, de-duplicated, **cropped** to the fetch bbox and gzipped
   (a 3 km Köln project: 1.9 MB, cut from 242 MB of padded cache pieces). When the project is opened
   (or restored as the session at start), bundle files are copied into the cache wherever the cache
-  does not already cover their area. This happens synchronously, before the first render request,
-  so no download is started for data that is about to be restored. Projects therefore open offline
-  and on other machines.
+  does not already cover their area (gaps only in the bundle's margin are ignored). This happens
+  synchronously, before the first render request, so no download is started for data that is about
+  to be restored. Projects therefore open offline and on other machines. The same restore runs when
+  the open project's data goes missing later: after a cached area is deleted in the Cache tab, before
+  *Load missing data* downloads, and before a render requests a download. A 24 km San Francisco
+  project bundles to 39.5 MB (34 s in the background process, 2 GB peak memory).
 * **Saving:** *Save* writes into the project's folder (or a new slugged folder; `_2`, `_3`, … if
   taken); *Save as new* always creates a new folder.
 * **Loading:** `load_project()` reads `project.json` and `render.png`. The view shows the stored
@@ -925,8 +945,8 @@ Locations on macOS; `RENDER_OSM_HOME=<dir>` moves everything except the window l
 | OSM data cache | `~/Library/Caches/RenderOSM/overpass/<group>__<s>_<w>_<n>_<e>.json` (+ `.v4.pkl`) | Overpass JSON pieces per group, pickled `LayerGeo` dicts; never pruned automatically, shown and deleted per area in the Cache tab (§8.4) |
 | Tile cache | `~/Library/Caches/RenderOSM/tiles/<server>/<z>/<x>/<y>.png` | Raw tiles |
 
-Exports are written by the engine with Pillow, including DPI metadata (PNG `compress_level=4`, JPEG
-quality 94).
+Exports are written with Pillow (`engine._save_image`), including DPI metadata (PNG
+`compress_level=4`, JPEG quality 94).
 
 ---
 
