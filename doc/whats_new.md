@@ -3,7 +3,7 @@
 Changes in each release of Render OSM, newest first. For how things work inside, see
 [DESIGN.md](DESIGN.md).
 
-## Next release (unreleased)
+## 0.4.0
 
 ### Rotated regions and free proportions
 
