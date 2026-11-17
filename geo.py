@@ -8,6 +8,18 @@ import numpy as np
 
 EARTH_R = 6378137.0  # WGS84 semi-major axis, the sphere radius of Web Mercator (EPSG:3857)
 MAX_LAT = 85.05112878  # latitude where the Mercator square ends (y = ±πR)
+# Kilometers per degree of latitude (and of longitude at the equator, shrinking with cos(lat)).
+KM_PER_DEG = 2 * math.pi * EARTH_R / 360_000.0  # 111.32
+# Region width limits (km): below, a map shows a few buildings; above, the data gets too large for
+# Overpass and for memory.
+MIN_WIDTH_KM, MAX_WIDTH_KM = 0.1, 80.0
+# The data loaded for a region: its bbox grown by this fraction per side (features crossing the
+# map edge stay complete) and snapped outward to this grid in degrees (small pans give the same
+# bbox, so cached downloads are reused).
+FETCH_MARGIN = 0.08
+FETCH_SNAP_DEG = 0.002
+# A rotation smaller than this (degrees) counts as upright: no dashed data box, no angle shown.
+UPRIGHT_EPS_DEG = 0.05
 
 
 def merc(lon, lat):
@@ -147,7 +159,7 @@ class MapFrame:
         return min(lats), min(lons), max(lats), max(lons)
 
 
-def expand_bbox(bbox, frac: float = 0.08, snap: float = 0.002):
+def expand_bbox(bbox, frac: float = FETCH_MARGIN, snap: float = FETCH_SNAP_DEG):
     """Grow a (s, w, n, e) bbox by a fraction and snap outward to a grid (improves cache hits)."""
     s, w, n, e = bbox
     # The margin avoids clipped features at the map edge; snapping makes small pans produce the

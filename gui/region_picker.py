@@ -14,8 +14,9 @@ import time
 from imgui_bundle import ImVec2, hello_imgui, imgui
 
 from config import TILE_SERVERS
-from geo import EARTH_R, normalize_deg
+from geo import EARTH_R, MAX_LAT, MAX_WIDTH_KM, MIN_WIDTH_KM, UPRIGHT_EPS_DEG, normalize_deg
 
+from .map_view import SCROLL_PAN_PT, ZOOM_PER_SCROLL, ZOOM_RATE
 from .panels.common import fmt_bytes
 from .services import LRU, TileManager
 from .texture import Texture
@@ -24,7 +25,7 @@ from .texture import Texture
 def lonlat_to_world(lon: float, lat: float) -> tuple[float, float]:
     """lon/lat -> normalized Web Mercator 'world' coordinates in [0, 1] (x east, y south),
     the coordinate system of slippy-map tiles: tile (z, x, y) covers [x, x+1] / 2^z."""
-    lat = max(-85.05112878, min(85.05112878, lat))
+    lat = max(-MAX_LAT, min(MAX_LAT, lat))
     x = (lon + 180.0) / 360.0
     s = math.sin(math.radians(lat))
     y = 0.5 - math.log((1 + s) / (1 - s)) / (4 * math.pi)
@@ -45,6 +46,27 @@ def _col(r, g, b, a=1.0) -> int:
 WORLD_M = 2 * math.pi * EARTH_R  # Mercator meters per world unit
 HANDLE_R = 9.0      # pick radius of the corner and center handles (points)
 KNOB_DIST = 30.0    # distance of the rotation handle above the region's top edge (points)
+# Zoom range of the picker (slippy-map levels) and the level it starts at.
+Z_MIN, Z_MAX, Z_START = 2.0, 19.0, 13.0
+# "Center on region": the region fills about 1/FRAME_FILL of the view, at most at level FRAME_Z_MAX.
+FRAME_FILL, FRAME_Z_MAX = 1.8, 18.5
+# Zoom levels per scroll unit: 2^0.2 = ×1.15, the same as the map view (ZOOM_PER_SCROLL).
+Z_PER_SCROLL = math.log2(ZOOM_PER_SCROLL)
+# Speed (1/s) of the glide to a cached area (Cache tab → Show).
+GLIDE_RATE = 10.0
+# Show: the highlighted cached area pulses this long (s).
+FLASH_S = 1.5
+# GPU textures kept for tiles (least recently used are released), freshly downloaded tiles uploaded
+# per frame (a burst never causes a frame hitch), and how many levels up a loaded parent tile may
+# stand in for a missing one (blurry rather than blank while zooming).
+TILE_TEXTURES_MAX = 500
+TILE_UPLOADS_PER_FRAME = 8
+PARENT_TILE_LEVELS = 5
+# Tile level = zoom + log2(framebuffer scale) - this bias, rounded: tiles map about 1:1 to physical
+# pixels, with a slight preference for the coarser level (fewer downloads).
+TILE_LEVEL_BIAS = 0.2
+# Cached-area outlines get their size label only when at least this large on screen (points).
+AREA_LABEL_MIN_W, AREA_LABEL_MIN_H = 110, 30
 
 
 def _clip(poly: list, a: ImVec2, b: ImVec2, keep_inside: bool) -> list:
@@ -85,11 +107,11 @@ class RegionPicker:
     def __init__(self, app):
         self.app = app
         self.tiles = TileManager(app.settings)
-        self.cache = LRU(500, on_evict=lambda t: t.release())  # decoded tiles as GL textures
+        self.cache = LRU(TILE_TEXTURES_MAX, on_evict=lambda t: t.release())  # decoded tiles as GL textures
         r = app.project.region
         self.cx, self.cy = lonlat_to_world(r.center_lon, r.center_lat)
-        self.z = 13.0
-        self.target_z = 13.0
+        self.z = Z_START
+        self.target_z = Z_START
         self.anchor = None
         self.mode = None
         self.drag_data = None
@@ -140,7 +162,7 @@ class RegionPicker:
             self._pan_target = (tx, ty)
         else:
             self.cx, self.cy, self._pan_target = tx, ty, None
-        self._flash_until = time.time() + 1.5
+        self._flash_until = time.time() + FLASH_S
 
     def _do_frame(self):
         r = self.app.project.region
@@ -151,7 +173,7 @@ class RegionPicker:
         self.cx, self.cy = (x0 + x1) / 2, (y0 + y1) / 2
         span = max(1e-9, max((x1 - x0) / max(1, self._size.x), (y1 - y0) / max(1, self._size.y)))
         # Zoom so the region fills about half of the view (factor 1.8 leaves context around it).
-        self.z = self.target_z = max(2.0, min(18.5, math.log2(1.0 / (span * 256.0 * 1.8))))
+        self.z = self.target_z = max(Z_MIN, min(FRAME_Z_MAX, math.log2(1.0 / (span * 256.0 * FRAME_FILL))))
 
     # ------------------------------------------------------------------------------ region rect
     def visible_bbox(self) -> tuple[float, float, float, float]:
@@ -169,7 +191,7 @@ class RegionPicker:
         """(cx, cy, half width, half height, cos, sin) of the region in world units."""
         r = self.app.project.region
         cx, cy = lonlat_to_world(r.center_lon, r.center_lat)
-        k = 1.0 / math.cos(math.radians(max(-85.0, min(85.0, r.center_lat))))
+        k = 1.0 / math.cos(math.radians(max(-MAX_LAT, min(MAX_LAT, r.center_lat))))
         w = max(1e-9, r.width_km) * 1000.0 * k / WORLD_M
         a = math.radians(r.rotation)
         return cx, cy, w / 2, w * self.app.map_aspect() / 2, math.cos(a), math.sin(a)
@@ -204,7 +226,7 @@ class RegionPicker:
         lon, lat = world_to_lonlat(cx, cy)
         # world units -> Mercator meters (×2πR) -> ground meters (×cos lat)
         r.center_lat, r.center_lon = lat, lon
-        r.width_km = max(0.1, min(80.0, w * WORLD_M * math.cos(math.radians(lat)) / 1000.0))
+        r.width_km = max(MIN_WIDTH_KM, min(MAX_WIDTH_KM, w * WORLD_M * math.cos(math.radians(lat)) / 1000.0))
         if rotation is not None:
             r.rotation = normalize_deg(rotation)
         if not self.app.project.output.lock_aspect and w > 0:
@@ -234,7 +256,7 @@ class RegionPicker:
         r = self.app.project.region
         asp = self.app.map_aspect()
         imgui.same_line()
-        rot = f" · {r.rotation:.0f}°" if abs(r.rotation) >= 0.05 else ""
+        rot = f" · {r.rotation:.0f}°" if abs(r.rotation) >= UPRIGHT_EPS_DEG else ""
         imgui.text_disabled(f"Region {r.width_km:.2f} × {r.width_km * asp:.2f} km{rot}")
         imgui.same_line()
         _, self.app.settings.show_cached_areas = imgui.checkbox("Cached areas", self.app.settings.show_cached_areas)
@@ -270,7 +292,7 @@ class RegionPicker:
     def _animate(self, io):
         if self._pan_target is not None:
             tx, ty = self._pan_target
-            k = 1.0 - math.exp(-io.delta_time * 10.0)
+            k = 1.0 - math.exp(-io.delta_time * GLIDE_RATE)
             self.cx += (tx - self.cx) * k
             self.cy += (ty - self.cy) * k
             if max(abs(tx - self.cx), abs(ty - self.cy)) * self.scale() < 0.5:
@@ -279,7 +301,7 @@ class RegionPicker:
         if zooming or self._pan_target is not None or time.time() < self._flash_until:
             hello_imgui.request_refresh()  # full frame rate while animating, even without input
         if zooming:
-            k = 1.0 - math.exp(-io.delta_time * 16.0)
+            k = 1.0 - math.exp(-io.delta_time * ZOOM_RATE)
             nz = self.z + (self.target_z - self.z) * k
             if abs(self.target_z - nz) < 0.002:
                 nz = self.target_z
@@ -293,20 +315,20 @@ class RegionPicker:
 
     def zoom_at(self, screen_pt: ImVec2, dz: float):
         self._pan_target = None
-        self.target_z = max(2.0, min(19.0, self.target_z + dz))
+        self.target_z = max(Z_MIN, min(Z_MAX, self.target_z + dz))
         self.anchor = (screen_pt, self.s2w(screen_pt))
 
     def _draw_tiles(self, dl):
         # upload a few freshly downloaded tiles per frame
         # Upload at most 8 freshly downloaded tiles per frame so a burst never causes a frame hitch.
-        for _ in range(8):
+        for _ in range(TILE_UPLOADS_PER_FRAME):
             try:
                 key, img = self.tiles.ready.get_nowait()
             except Exception:  # noqa: BLE001
                 break
             self.cache.put(key, Texture(img, mipmaps=False))
         # Tile level such that one tile pixel ≈ one physical screen pixel (+1 level on Retina).
-        tz = int(max(0, min(19, round(self.z + math.log2(self.fb) - 0.2))))
+        tz = int(max(0, min(int(Z_MAX), round(self.z + math.log2(self.fb) - TILE_LEVEL_BIAS))))
         n = 2 ** tz
         x0, y0 = self.s2w(self._origin)
         x1, y1 = self.s2w(ImVec2(self._origin.x + self._size.x, self._origin.y + self._size.y))
@@ -329,7 +351,7 @@ class RegionPicker:
                 # fallback: draw a parent tile region while loading
                 # The matching quarter (or smaller part) of an already loaded lower-zoom tile, via UVs: zooming
                 # never shows empty squares, just briefly blurrier ones.
-                for up in range(1, 6):
+                for up in range(1, PARENT_TILE_LEVELS + 1):
                     pz = tz - up
                     if pz < 0:
                         break
@@ -371,7 +393,7 @@ class RegionPicker:
             line = _col(0.13, 0.5, 0.85, 0.9)
             dl.add_rect_filled(p0, p1, _col(0.13, 0.5, 0.85, 0.06))
             dl.add_rect(p0, p1, line, 0.0, 1.5)
-            if p1.x - p0.x > 110 and p1.y - p0.y > 30:
+            if p1.x - p0.x > AREA_LABEL_MIN_W and p1.y - p0.y > AREA_LABEL_MIN_H:
                 self._area_label(dl, f"cached · {fmt_bytes(a.size)}", p0, p1, line)
             return
         if p1.x - p0.x < 10:  # a tiny area (zoomed far out) still gets a visible marker
@@ -413,7 +435,7 @@ class RegionPicker:
             dim = _col(0, 0, 0, 0.18)
             for part in _outside_parts(view, quad):
                 dl.add_convex_poly_filled(part, dim)
-        rotated = abs(self.app.project.region.rotation) >= 0.05
+        rotated = abs(self.app.project.region.rotation) >= UPRIGHT_EPS_DEG
         if rotated:
             # The axis-aligned box around the region: the area whose OSM data is loaded.
             x0, x1 = min(q.x for q in quad), max(q.x for q in quad)
@@ -482,13 +504,12 @@ class RegionPicker:
             wy, wx = io.mouse_wheel, io.mouse_wheel_h
             if wy or wx:
                 if self.app.settings.scroll_zooms or io.key_ctrl or io.key_super:
-                    # 0.2 zoom levels per scroll step = ×1.15, the same feel as the map view
                     if wy:
-                        self.zoom_at(mouse, wy * 0.2 * self.app.settings.zoom_speed)
+                        self.zoom_at(mouse, wy * Z_PER_SCROLL * self.app.settings.zoom_speed)
                 else:
                     self._pan_target = None
                     s = self.scale()
-                    step = 42.0 * self.app.settings.pan_speed
+                    step = SCROLL_PAN_PT * self.app.settings.pan_speed
                     self.cx -= wx * step / s
                     self.cy -= wy * step / s
             if imgui.is_mouse_double_clicked(imgui.MouseButton_.left):

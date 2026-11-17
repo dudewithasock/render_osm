@@ -10,12 +10,17 @@ from imgui_bundle import icons_fontawesome_6 as fa
 from imgui_bundle import portable_file_dialogs as pfd
 
 from config import OVERPASS_ENDPOINTS
+from geo import MAX_LAT, MAX_WIDTH_KM, MIN_WIDTH_KM
 from osm import pbf
 from osm.layers import GROUP_LABELS, groups_for_layers
 from project import REGION_PRESETS
 
 from .common import ACCENT, DIM, GREEN, RED, em, fmt_bytes, help_marker, right_align
 
+# Range of the width slider (km); Ctrl/Cmd+click types any width between MIN_WIDTH_KM and MAX_WIDTH_KM.
+WIDTH_SLIDER_KM = (0.2, 60.0)
+# Above this area (km²) a hint suggests fewer layers: downloads get slow and large.
+LARGE_AREA_KM2 = 60.0
 
 class RegionPanel:
     """Place search, region presets, center/size inputs and the OSM data source section."""
@@ -76,7 +81,7 @@ class RegionPanel:
         imgui.set_next_item_width(-em(5))
         c, lat = imgui.input_double("Latitude", r.center_lat, 0.0005, 0.01, "%.5f")
         if c:
-            r.center_lat = max(-85.0, min(85.0, lat))
+            r.center_lat = max(-MAX_LAT, min(MAX_LAT, lat))
             changed = True
         imgui.set_next_item_width(-em(5))
         c, lon = imgui.input_double("Longitude", r.center_lon, 0.0005, 0.01, "%.5f")
@@ -84,16 +89,16 @@ class RegionPanel:
             r.center_lon = (lon + 180.0) % 360.0 - 180.0
             changed = True
         imgui.set_next_item_width(-em(5))
-        # Logarithmic: equal control from a 200 m close-up to a 60 km overview.
-        c, w = imgui.slider_float("Width km", r.width_km, 0.2, 60.0, "%.2f km",
+        # Logarithmic: equal control from a close-up to an overview.
+        c, w = imgui.slider_float("Width km", r.width_km, *WIDTH_SLIDER_KM, "%.2f km",
                                   imgui.SliderFlags_.logarithmic)
         if c:
-            r.width_km = max(0.1, w)
+            r.width_km = max(MIN_WIDTH_KM, min(MAX_WIDTH_KM, w))
             changed = True
         asp = app.map_aspect()
         area = r.width_km * r.width_km * asp
         imgui.text_disabled(f"Height {r.width_km * asp:.2f} km · area {area:.1f} km²")
-        if area > 60:
+        if area > LARGE_AREA_KM2:
             imgui.text_colored(ACCENT, f"{fa.ICON_FA_TRIANGLE_EXCLAMATION} Large area: downloads can be slow;")
             imgui.text_colored(ACCENT, "   consider disabling buildings and points.")
         if imgui.button(f"{fa.ICON_FA_MAP} Show in picker"):

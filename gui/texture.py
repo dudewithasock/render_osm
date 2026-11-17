@@ -10,6 +10,8 @@ from OpenGL import GL
 # while a frame still references them, so deletions are deferred to the start of the next frame.
 _trash: list[int] = []
 _max_size: int | None = None
+# Texture size limit assumed when OpenGL cannot be asked (every OpenGL 3 driver supports at least 8192).
+FALLBACK_MAX_TEXTURE = 8192
 
 
 def max_texture_size() -> int:
@@ -18,7 +20,7 @@ def max_texture_size() -> int:
         try:
             _max_size = int(GL.glGetIntegerv(GL.GL_MAX_TEXTURE_SIZE))
         except Exception:  # noqa: BLE001
-            _max_size = 8192
+            _max_size = FALLBACK_MAX_TEXTURE
     return _max_size
 
 

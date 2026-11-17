@@ -14,13 +14,20 @@ import skia
 
 from .pathutil import Projected
 
+# The coastline mask is traced at 2× resolution for a smooth outline, unless the image has more than
+# this many pixels (the label image of a 2× poster would need gigabytes).
+SUPERSAMPLE_MAX_PX = 9_000_000
+# Vote samples are taken this far (mask pixels) on the water and land side of each coastline segment.
+VOTE_OFFSET_PX = 2.5
+# Douglas-Peucker tolerance (mask pixels) when tracing the sea mask back into a vector path.
+TRACE_TOLERANCE_PX = 0.6
+
 
 def sea_path(coast: Projected, W: int, H: int) -> skia.Path | None:
     parts = coast.parts_for(pad=max(W, H))
     if len(parts) == 0:
         return None
-    # 2× supersampling smooths the traced outline; skipped for huge images to bound memory.
-    s = 2 if W * H <= 9_000_000 else 1
+    s = 2 if W * H <= SUPERSAMPLE_MAX_PX else 1
     Ws, Hs = W * s + 2, H * s + 2
     lines = []
     seg_a, seg_b = [], []
@@ -56,7 +63,7 @@ def sea_path(coast: Projected, W: int, H: int) -> skia.Path | None:
     L = np.maximum(1e-9, np.hypot(D[:, 0], D[:, 1]))
     D = D / L[:, None]
     right = np.stack([-D[:, 1], D[:, 0]], axis=1)  # image coords (y down): water side
-    off = 2.5
+    off = VOTE_OFFSET_PX
     sea_pts = np.round(M + right * off).astype(np.int64)
     land_pts = np.round(M - right * off).astype(np.int64)
 
@@ -87,7 +94,7 @@ def sea_path(coast: Projected, W: int, H: int) -> skia.Path | None:
     for cnt in contours:
         if len(cnt) < 3:
             continue
-        cnt = cv2.approxPolyDP(cnt, 0.6, True)
+        cnt = cv2.approxPolyDP(cnt, TRACE_TOLERANCE_PX, True)
         if len(cnt) < 3:
             continue
         # pixel center (+0.5), minus the 1 px border, back to image scale

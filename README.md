@@ -131,6 +131,13 @@ larger than the region, and nearby regions or other layers need no further scan.
 the status shows its source: a drive icon and the file name for a local file, a cloud icon and
 *Overpass API* for an online download. Reading `.osm.pbf` files needs the `osmium` package
 (included in `requirements.txt`).
+
+**Faster with a DuckDB index (optional):** in the **Cache** tab, *Index local .osm.pbf files with
+DuckDB* imports a file once into a DuckDB database (about 10 s for the Köln district) and then loads
+any area of it in about a second, instead of scanning the whole file each time (about half a minute).
+The database takes about twice the file's size (Köln: ~460 MB), and DuckDB's spatial extension
+(~80 MB) is downloaded once; both are listed in the Cache tab and can be deleted there. It needs the
+`duckdb` package (in `requirements.txt`); without it, or with the option off, the app scans the file.
 Geofabrik updates its extracts daily; download a new file whenever you want fresher data.
 
 ### Overpass API: quotas and limitations
@@ -194,7 +201,7 @@ python main.py render --help
 |---|---|
 | Projects | `~/Documents/RenderOSM Projects/<name>/` (`project.json`, `render.png`, `thumb.jpg`, and `osm/*.json.gz` with the map data, so projects open offline) |
 | Settings, session, styles, window layout | `~/Library/Application Support/RenderOSM/` |
-| OSM data and tile cache | `~/Library/Caches/RenderOSM/` (see the **Cache** tab) |
+| OSM data and tile cache, DuckDB index | `~/Library/Caches/RenderOSM/` (see the **Cache** tab) |
 
 Set `RENDER_OSM_HOME=/some/folder` to keep everything in one place instead.
 

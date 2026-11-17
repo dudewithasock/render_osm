@@ -53,6 +53,7 @@ Design goals, in priority order:
 | [`osm/layers.py`](../osm/layers.py) | Layer catalogue, fetch groups, Overpass selectors, tag classification |
 | [`osm/overpass.py`](../osm/overpass.py) | Overpass client: queries, retries, per-group disk cache |
 | [`osm/pbf.py`](../osm/pbf.py) | Extraction from local `.osm.pbf` files (pyosmium) |
+| [`osm/duck.py`](../osm/duck.py) | Optional DuckDB index of local `.osm.pbf` files: built once, ~1 s per area |
 | [`osm/bundle.py`](../osm/bundle.py) | Project data bundles: cropped, gzipped copies of the cache in the project folder |
 | [`osm/cache_info.py`](../osm/cache_info.py) | Cache scan: downloaded areas, sizes, stale files (Cache tab) |
 | [`osm/parse.py`](../osm/parse.py) | Overpass-style JSON to numpy layers, multipolygon assembly |
@@ -201,6 +202,7 @@ good choice for form-like tools where a retained widget tree is convenient.
 | **Pillow** | 13.0 | Save exports with DPI metadata (PNG/JPEG/TIFF) | Writes DPI metadata; OpenCV `imwrite` does not |
 | **requests** | 2.34 | HTTP for Overpass, Nominatim and tiles (streaming, retries) | Simple streaming downloads with progress |
 | **osmium** (pyosmium) | 4.3.2 | Read `.osm.pbf` with node locations and C++ tag filters | The reference OSM library (libosmium) with prebuilt wheels; **optional** |
+| **duckdb** + spatial extension | 2.0.0 | Optional index of `.osm.pbf` files (`ST_ReadOSM`, SQL area queries) | Reads PBF on all cores (~1 s for 24.7 M objects); after a one-time import an area is a range query instead of a full scan. **Optional** (Cache panel); falls back to pyosmium |
 | stdlib `multiprocessing` | – | Engine and PBF processes (spawn), `Queue`, `Value`, `shared_memory` | Process isolation from the GIL; shared memory avoids pickling large images |
 | stdlib `threading`, `concurrent.futures` | – | Background I/O | I/O releases the GIL |
 
@@ -302,20 +304,59 @@ process and scans the file in two passes with pyosmium:
 
 1. **Relations pass:** `FileProcessor(path, RELATION)` with a C++ `KeyFilter` on relevant keys;
    collects multipolygon relations that match a group and the ids of their member ways.
-2. **Nodes and ways pass:** `FileProcessor(path, NODE | WAY).with_locations()`, with the key
-   filter **enabled only for nodes** (`KeyFilter(...).enable_for(NODE)`). Ways cannot be key-filtered
-   because untagged ways can be multipolygon members.
+2. **Nodes and ways pass:** a `SimpleHandler` with `apply_file(locations=True)` and the key filter
+   **enabled only for nodes** (`KeyFilter(...).enable_for(NODE)`). Ways cannot be key-filtered
+   because untagged ways can be multipolygon members, so all 3.6 M ways of the Köln file reach
+   Python: the per-way work decides the scan time.
    * Nodes inside the bbox that match a group are kept.
-   * Ways: a cheap sampled bbox test (both ends plus every ⌊n/8⌋-th node, against the bbox grown by
-     0.03°) runs before the tag dict is built. Member ways' coordinates are always stored for step 3.
+   * Ways: integer coordinates (`NodeRef.x/.y`, 1e-7°; an invalid location is 2³¹−1 and falls
+     outside every box, so no `valid()` call). All margins are ground distances converted to degrees
+     at the area's pole-ward edge (a degree of longitude is 70 km at 51° but 38 km at 70°), so they
+     are at least as wide as stated at any latitude. A way of up to 8 nodes (¾ of all ways) is
+     rejected when its first and last node lie beyond the same side of the area by 10 km (in the
+     Köln file 99.99 % of such ways are under 1.2 km, the longest 11.7 km; a long straight way that
+     crosses the area has its ends on opposite sides). Otherwise the **bounding box of sampled
+     nodes** (first, middle, last; at least every 4th node of long ways) is compared with the area
+     grown by 0.5 km, which also keeps ways that cross or surround the area between samples (the
+     earlier point-in-area test missed e.g. a straight 2-node road crossing the area). Member ways'
+     coordinates are always stored for step 3, and a multipolygon is kept when the exact extent of
+     one of its members touches the area.
 3. **Assembly:** relations whose member geometry touches the bbox are emitted in Overpass format.
 
 The GUI and CLI extract a padded area with **all** layer groups (bbox grown by 60 % per side,
 snapped outward to 0.01° ≈ 0.7 × 1.1 km, clipped to the file's header bbox), so nearby regions and
 other layer selections are already cached: a scan costs about the same for any bbox. For a small
-region the cached area is therefore several times its size (an 0.83 km Köln region: 3.5 × 3.3 km,
-90 MB). Measured on the 225 MB *Regierungsbezirk Köln*
-file: about 4.2 M objects pass the filters, 245 k are kept for a 5.5 × 7 km area, **≈ 60 s** in total.
+region the cached area is therefore several times its size (an 0.83 km Köln region: 3.5 × 3.3 km).
+
+**Measured** on the 225 MB *Regierungsbezirk Köln* file for that 3.5 × 3.3 km area: iterating all
+objects with node locations and an empty Python callback takes ~11 s, which is the floor with
+pyosmium. The earlier version (point samples against the area grown by 0.03°, a generator loop)
+took 51 s, 25 s of it in the sampled test, and kept every way within ~3 km of the area (57.5 MB of
+JSON). The current version takes ~35–38 s and writes 17.6 MB; it keeps every object the exact DuckDB
+selection (§5.3.1) keeps for the same area.
+
+### 5.3.1 Optional DuckDB index
+
+With *Index local .osm.pbf files with DuckDB* (Cache panel, `AppSettings.pbf_index`, off by default)
+[`osm/duck.py`](../osm/duck.py) answers the same request from a database instead of a scan:
+
+* **Import, once per file:** DuckDB's spatial extension reads the PBF with `ST_ReadOSM` on all
+  cores into `nodes(id, lat, lon)`, `tagged_nodes(id, lat, lon, tags)`, `ways(id, tags, refs)`,
+  multipolygon `rels(id, tags, refs, ref_types, ref_roles)` and `way_bbox(id, s, w, n, e)` (the
+  extent of every way, from one join of all way node refs with the nodes). Köln district (225 MB,
+  21 M nodes, 3.6 M ways): ~8 s, a 459 MB database. The file name carries the PBF's size and
+  modification time, so a replaced file gets a new index (the old one is removed). The extension
+  (~80 MB) is downloaded once into `PBF_INDEX_DIR/extensions`, not `~/.duckdb`.
+* **Area query (~1–2 s):** tagged nodes in the area; ways whose extent touches the area and that
+  carry a relevant key; multipolygons with a member way touching the area; then one join for the
+  coordinates of all those ways and of every member of the selected multipolygons. Results are
+  sorted by id (the file's order), so draw order and the seeds of hand-drawn effects match the scan.
+  The objects are written with the same `write_cache()` as the scan; renders from both are the
+  same apart from label choices (the scan keeps a little more around the area).
+* **Area size:** about a second per query, so the GUI extracts only the area plus 25 % (snapped to
+  0.005°) instead of the scan's 60 % (0.01°): the cache stays small.
+* **Fallback:** without `duckdb`, or when the index cannot be built or read (e.g. the extension
+  cannot be downloaded offline), the data manager logs it and scans with pyosmium.
 
 ### 5.4 Parsing into numpy layers
 
@@ -871,7 +912,9 @@ returns to the code-defined layout.
   when visible. They mutate `app.project` directly and call change hooks; there is no
   observer/event system, because the signature check notices every change.
 * **Cache panel** ([`gui/panels/cache.py`](../gui/panels/cache.py), *Cache* tab in the bottom dock):
-  * Storage: the OSM data and tile cache folders (click to open), their size and file count.
+  * Storage: the OSM data, tile cache and PBF index folders (click to open), their size and file
+    count; the PBF index can be deleted, and the checkbox below turns the DuckDB index on or off
+    (§5.3.1), with the disk space it costs in its help text.
   * Cached areas: one row per downloaded area with its size, center, layer groups, download time,
     and whether the current region or a saved project lies in it; *Show* selects it (row and
     picker highlight) and centers the Region Picker on it without changing the zoom; the trash
@@ -966,13 +1009,14 @@ Locations on macOS; `RENDER_OSM_HOME=<dir>` moves everything except the window l
 
 | What | Where | Format |
 |---|---|---|
-| App settings | `~/Library/Application Support/RenderOSM/settings.json` | `AppSettings` fields: projects folder, Overpass server, tile server, scroll/zoom/pan behaviour, auto-render, auto-fetch, preview scale, recent projects, data source, PBF files, project map data (`store_project_data`), cached-area outlines (`show_cached_areas`) |
+| App settings | `~/Library/Application Support/RenderOSM/settings.json` | `AppSettings` fields: projects folder, Overpass server, tile server, scroll/zoom/pan behaviour, auto-render, auto-fetch, preview scale, recent projects, data source, PBF files, project map data (`store_project_data`), cached-area outlines (`show_cached_areas`), DuckDB index (`pbf_index`) |
 | Session | `…/RenderOSM/session.json` | The current project (same format as `project.json`) plus its folder; restored at start |
 | User styles | `…/RenderOSM/styles/<name>.json` | `{"name", "description", "params": {diffs}}` |
 | PBF folder | `…/RenderOSM/pbf/` and `<repo>/downloads/` | Searched for `*.pbf` at start |
 | Window layout | `~/Library/Application Support/RenderOSM/layout.ini` | Hello ImGui / Dear ImGui ini (window geometry, docking, visibility, theme). Hello ImGui's config folder is fixed, so `RENDER_OSM_HOME` does not move it; `--frames` test runs use `layout_test.ini` |
 | OSM data cache | `~/Library/Caches/RenderOSM/overpass/<group>__<s>_<w>_<n>_<e>.json` (+ `.v4.pkl`) | Overpass JSON pieces per group, pickled `LayerGeo` dicts; never pruned automatically, shown and deleted per area in the Cache tab (§8.4) |
 | Tile cache | `~/Library/Caches/RenderOSM/tiles/<server>/<z>/<x>/<y>.png` | Raw tiles |
+| PBF index | `~/Library/Caches/RenderOSM/pbf_index/<file>-<size>-<mtime>.v1.duckdb` (+ `extensions/`) | Optional DuckDB databases of local `.osm.pbf` files (§5.3.1) |
 
 Exports are written with Pillow (`engine._save_image`), including DPI metadata (PNG
 `compress_level=4`, JPEG quality 94).
@@ -989,7 +1033,7 @@ All numbers were measured on Apple Silicon (macOS 15, Python 3.14) with the cent
 | Step | Time | Notes |
 |---|---:|---|
 | Overpass download | seconds to many minutes | Server load dominates (7 min with retries, or failure, observed) |
-| PBF extraction (225 MB file, padded area) | ≈ 60 s | Once per area; Python iteration over ~4.2 M filtered objects |
+| PBF extraction (225 MB file, padded area) | ≈ 35 s | Once per area; Python callback for each of 3.6 M ways (floor ≈ 11 s) |
 | JSON parse, all groups (97 MB) | 4.5 s | Buildings alone: 3.4 s for 65 MB. Once per cache file |
 | Pickle cache load, all groups | 0.02 s | Every later load |
 | Engine's in-memory LRU | 0 s | Re-renders reuse parsed data |

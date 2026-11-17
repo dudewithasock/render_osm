@@ -13,6 +13,9 @@ GREEN = ImVec4(0.45, 0.85, 0.5, 1.0)
 DIM = ImVec4(0.6, 0.6, 0.62, 1.0)
 ACCENT = ImVec4(0.98, 0.6, 0.25, 1.0)
 
+# A render at this fraction of the output size or more counts as the full render (not a preview).
+FULL_SCALE = 0.999
+
 
 def help_marker(text: str):
     """Dear ImGui's '(?)' idiom: a dimmed marker with a wrapped tooltip."""

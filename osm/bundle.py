@@ -16,10 +16,16 @@ from pathlib import Path
 
 from config import OVERPASS_CACHE_DIR
 
-from .overpass import cache_path, plan
+from .overpass import OSM_JSON_VERSION, cache_path, plan
 from .parse import load_json
 
 BUNDLE_DIR = "osm"
+# gzip level of the bundle files: about 6x smaller than the JSON at a fraction of level 9's time.
+GZIP_LEVEL = 6
+# A bundle's bbox is the project's fetch bbox, i.e. the region plus geo.FETCH_MARGIN (8 %) per side.
+# Shrinking it by this fraction per side gives (a little less than) the region itself: only gaps
+# there are worth importing.
+CORE_SHRINK = 0.06
 
 
 def _bounds(el: dict) -> tuple | None:
@@ -60,8 +66,8 @@ def write_bundle(folder: str | Path, files: dict[str, list[str]], bbox) -> int:
                 elements.append(el)
         name = cache_path(group, bbox).name + ".gz"
         tmp = out / (name + ".tmp")
-        with gzip.open(tmp, "wt", compresslevel=6, encoding="utf-8") as f:
-            json.dump({"version": 0.6, "generator": "RenderOSM project data", "elements": elements}, f,
+        with gzip.open(tmp, "wt", compresslevel=GZIP_LEVEL, encoding="utf-8") as f:
+            json.dump({"version": OSM_JSON_VERSION, "generator": "RenderOSM project data", "elements": elements}, f,
                       separators=(",", ":"))
         os.replace(tmp, out / name)
         total += (out / name).stat().st_size
@@ -86,7 +92,7 @@ def import_bundle(folder: str | Path) -> list[str]:
             continue
         # The bundle's bbox includes the load margin (geo.expand_bbox: 8 % per side); only gaps in the
         # region inside it are worth importing (copying tens of MB to fill a margin strip is not).
-        dy, dx = (bbox[2] - bbox[0]) * 0.06, (bbox[3] - bbox[1]) * 0.06
+        dy, dx = (bbox[2] - bbox[0]) * CORE_SHRINK, (bbox[3] - bbox[1]) * CORE_SHRINK
         core = (bbox[0] + dy, bbox[1] + dx, bbox[2] - dy, bbox[3] - dx)
         _, missing = plan(group, bbox, core=core)
         if not missing:

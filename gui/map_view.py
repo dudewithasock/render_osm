@@ -20,6 +20,18 @@ from imgui_bundle import ImVec2, imgui
 from .texture import Texture
 
 ZOOM_MIN, ZOOM_MAX = 0.01, 32.0
+# Zoom factor per scroll unit. Trackpads deliver many fractional units, mouse wheels whole ones;
+# 1.15 suits both, and the "Zoom speed" setting scales it. The Region Picker uses the same.
+ZOOM_PER_SCROLL = 1.15
+# Pan distance per scroll unit (points) when "Scrolling zooms" is off; also the picker's.
+SCROLL_PAN_PT = 42.0
+# Speed (1/s) of the exponential zoom animation, also the picker's: about 0.2 s to settle.
+ZOOM_RATE = 16.0
+# Above this many physical pixels per image pixel (300 %), show crisp pixels instead of smoothing.
+NEAREST_ABOVE = 3.0
+# Keyboard: zoom factor per +/- press, and arrow-key panning speed (points per second).
+KEY_ZOOM = 1.25
+KEY_PAN_PT_S = 600.0
 
 
 def _col(r, g, b, a=1.0) -> int:
@@ -161,7 +173,7 @@ class MapView:
         # Exponential approach to the target zoom in log space: equally smooth at 10 % and 1000 %, and
         # frame-rate independent because it uses delta_time.
         if abs(math.log(self.target / self.zoom)) > 1e-4:
-            k = 1.0 - math.exp(-io.delta_time * 16.0)
+            k = 1.0 - math.exp(-io.delta_time * ZOOM_RATE)
             z = math.exp(math.log(self.zoom) + (math.log(self.target) - math.log(self.zoom)) * k)
             if abs(math.log(self.target / z)) < 0.002:
                 z = self.target
@@ -197,8 +209,7 @@ class MapView:
             for i, a in ((10, 0.05), (6, 0.08), (3, 0.12)):
                 dl.add_rect_filled(ImVec2(tl.x - i + 3, tl.y - i + 5), ImVec2(br.x + i + 3, br.y + i + 5),
                                    _col(0, 0, 0, a), i)
-            # Crisp pixels above 300 %.
-            self.tex.set_nearest(z * self.fb > 3.0)
+            self.tex.set_nearest(z * self.fb > NEAREST_ABOVE)
             dl.add_image(self.tex.ref, tl, br)
         elif empty_text:
             ts = imgui.calc_text_size(empty_text)
@@ -263,9 +274,9 @@ class MapView:
         zoom_mod = io.key_ctrl or io.key_super
         if self.settings.scroll_zooms or zoom_mod:
             if wy != 0:
-                self.zoom_by(math.pow(1.15, wy * self.settings.zoom_speed), mouse)
+                self.zoom_by(math.pow(ZOOM_PER_SCROLL, wy * self.settings.zoom_speed), mouse)
         else:
-            step = 42.0 * self.settings.pan_speed
+            step = SCROLL_PAN_PT * self.settings.pan_speed
             self._pan(-wx * step, -wy * step)
 
     def _handle_keys(self, io):
@@ -277,15 +288,15 @@ class MapView:
         if imgui.is_key_pressed(K._1, False):
             self.actual_size()
         if imgui.is_key_pressed(K.equal) or imgui.is_key_pressed(K.keypad_add):
-            self.zoom_by(1.25)
+            self.zoom_by(KEY_ZOOM)
         if imgui.is_key_pressed(K.minus) or imgui.is_key_pressed(K.keypad_subtract):
-            self.zoom_by(0.8)
-        step = 60.0
+            self.zoom_by(1.0 / KEY_ZOOM)
+        step = KEY_PAN_PT_S * io.delta_time
         if imgui.is_key_down(K.left_arrow):
-            self._pan(-step * io.delta_time * 10, 0)
+            self._pan(-step, 0)
         if imgui.is_key_down(K.right_arrow):
-            self._pan(step * io.delta_time * 10, 0)
+            self._pan(step, 0)
         if imgui.is_key_down(K.up_arrow):
-            self._pan(0, -step * io.delta_time * 10)
+            self._pan(0, -step)
         if imgui.is_key_down(K.down_arrow):
-            self._pan(0, step * io.delta_time * 10)
+            self._pan(0, step)

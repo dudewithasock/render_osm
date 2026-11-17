@@ -23,6 +23,17 @@ Changes in each release of Render OSM, newest first. For how things work inside,
   icon and the file name for a local `.osm.pbf` file, a cloud icon and *Overpass API* for an online
   download. The log names the source when the data is ready.
 
+### Faster local map data
+
+* **Faster file scan:** reading a new area from a local `.osm.pbf` file takes about a third less time
+  (Köln district: ~35 s instead of ~50 s), and the cached area keeps only what touches it: about a
+  third of the disk space for the same map.
+* **Optional DuckDB index:** in the Cache tab, *Index local .osm.pbf files with DuckDB* imports a file
+  once (about 10 s) and then loads any area of it in about a second. The index takes about twice
+  the file's size (Köln: ~460 MB, plus a one-time ~80 MB download of DuckDB's spatial extension) and
+  can be deleted in the Cache tab; with the option off, the app scans the file as before. Needs the
+  `duckdb` package (`pip install -r requirements.txt`).
+
 ## 0.3.1
 
 ### Exporting, previews and offline data

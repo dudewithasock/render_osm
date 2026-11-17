@@ -30,13 +30,30 @@ def _fetch(bbox, groups, settings: AppSettings, core=None) -> dict[str, list[str
         if settings.data_source != "overpass" and pbf.available():
             src = next((f for f in settings.pbf_files if Path(f).is_file() and pbf.covers(f, bbox)), None)
         if src:
-            print(f"Extracting {len(missing)} group(s) from {src} …", flush=True)
-            # Extract a generous area (clipped to the file's coverage) so nearby renders hit the cache.
-            big = expand_bbox(bbox, frac=0.6, snap=0.01)
+            from osm import duck
+            use_index = settings.pbf_index and duck.available()
+            how = "the DuckDB index of" if use_index else ""
+            print(f"Extracting {len(missing)} group(s) from {how} {src} …", flush=True)
+            # A generous area (clipped to the file's coverage) so nearby renders hit the cache; with the
+            # index (about a second per area) a smaller one, as in the GUI.
+            if use_index:
+                big = expand_bbox(bbox, frac=duck.INDEX_AREA_MARGIN, snap=duck.INDEX_AREA_SNAP_DEG)
+            else:
+                big = expand_bbox(bbox, frac=pbf.SCAN_AREA_MARGIN, snap=pbf.SCAN_AREA_SNAP_DEG)
             cov = pbf.coverage(src)
             if cov:
                 big = (max(big[0], cov[0]), max(big[1], cov[1]), min(big[2], cov[2]), min(big[3], cov[3]))
-            pbf.extract(src, big, progress=lambda m: print("  " + m, flush=True))
+            say = (lambda m: print("  " + m, flush=True))
+            try:
+                if use_index:
+                    duck.extract(src, big, progress=say)
+                else:
+                    pbf.extract(src, big, progress=say)
+            except RuntimeError as ex:
+                if not use_index:
+                    raise
+                print(f"  The DuckDB index failed ({ex}); scanning the file instead", flush=True)
+                pbf.extract(src, big, progress=say)
         else:
             by_rect: dict[tuple, list[str]] = {}
             for g, rects in missing.items():
