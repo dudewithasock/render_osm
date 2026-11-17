@@ -1,6 +1,6 @@
 # Render OSM: design document
 
-State of version 0.4.0 (November 2026). This document explains how
+State of version 0.4.1 (November 2026). This document explains how
 the application is built and why: the GUI stack, the libraries, the data pipeline, the renderer and
 its artistic effects, persistence, and where the CPU time goes. It is meant for anyone changing the
 code. File references are relative to the repository root.

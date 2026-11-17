@@ -9,7 +9,7 @@ from pathlib import Path
 
 APP_NAME = "RenderOSM"
 APP_TITLE = "Render OSM"
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 
 # OSM services (Overpass, Nominatim, tile servers) ask clients to identify themselves.
