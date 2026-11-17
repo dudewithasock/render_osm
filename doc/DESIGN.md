@@ -986,9 +986,14 @@ A project is a folder `<projects_dir>/<slug(name)>/` ([`project.py`](../project.
   Baskerville sizes × 0.8, because Libre Baskerville runs about 28 % wider). User style files get
   the same treatment (`"format": 2` from then on). Fonts picked later are never changed.
 * **Map data bundle** (`osm/`, setting *with map data*, on by default; [`osm/bundle.py`](../osm/bundle.py)):
-  on save, a background process writes `osm/<group>__<s>_<w>_<n>_<e>.json.gz` for every layer group the
-  project uses: the cached pieces merged, de-duplicated, **cropped** to the fetch bbox and gzipped
-  (a 3 km Köln project: 1.9 MB, cut from 242 MB of padded cache pieces). When the project is opened
+  on save, a background process writes `osm/<group>__<s>_<w>_<n>_<e>.json.gz`: every cached piece of
+  every layer group the project uses, **cropped** to its overlap with the fetch bbox, named after that
+  overlap and gzipped (a 3 km Köln project: 1.9 MB, cut from 242 MB of padded cache pieces). Like a
+  cache file, a bundle file covers exactly the area its name states, also when the cache held only
+  part of the region at saving time. (Until 0.4.0 the pieces were merged into one file per group
+  named after the whole fetch bbox; saved from a partly cached region, such a file claimed data it
+  did not have, and restoring it made the region look completely cached while it rendered nearly
+  empty.) When the project is opened
   (or restored as the session at start), bundle files are copied into the cache wherever the cache
   does not already cover their area (gaps only in the bundle's margin are ignored). This happens
   synchronously, before the first render request, so no download is started for data that is about

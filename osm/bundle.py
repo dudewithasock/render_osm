@@ -1,10 +1,11 @@
 """Project data bundles: a project's OSM data stored in its own folder.
 
-Saving a project writes ``<project>/osm/<group>__<s>_<w>_<n>_<e>.json.gz``: the cached data of every
-layer group the project uses, cropped to the project's region and gzip-compressed (same Overpass
-JSON format as the cache). Opening a project copies these files back into the cache wherever the
-cache does not already cover them, so a project renders offline, after a cache cleanup and on
-another machine, without asking Overpass again.
+Saving a project writes ``<project>/osm/<group>__<s>_<w>_<n>_<e>.json.gz``: every cached piece of
+every layer group the project uses, cropped to its overlap with the project's region (named after
+that overlap, like the cache files) and gzip-compressed (same Overpass JSON format as the cache).
+Opening a project copies these files back into the cache wherever the cache does not already cover
+them, so a project renders offline, after a cache cleanup and on another machine, without asking
+Overpass again.
 """
 from __future__ import annotations
 
@@ -42,35 +43,58 @@ def _bounds(el: dict) -> tuple | None:
     return min(lats), min(lons), max(lats), max(lons)
 
 
+def _piece_bbox(path) -> tuple | None:
+    """(s, w, n, e) encoded in a cache file name: '<group>__<s>_<w>_<n>_<e>.json'."""
+    rest = Path(path).name.split("__", 1)[-1].removesuffix(".gz").removesuffix(".json")
+    try:
+        vals = tuple(float(v) for v in rest.split("_"))
+    except ValueError:
+        return None
+    return vals if len(vals) == 4 else None
+
+
+def _overlap(a, b) -> tuple | None:
+    s, w, n, e = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+    return (s, w, n, e) if n > s and e > w else None
+
+
 def write_bundle(folder: str | Path, files: dict[str, list[str]], bbox) -> int:
-    """Write the bundle for `bbox` from the cached `files` ({group: [paths]}); returns its size in bytes."""
+    """Store the region's map data with the project; returns the bundle's size in bytes.
+
+    Every cached piece the region uses ({group: [paths]}) is cropped to its overlap with the
+    region's `bbox` and stored under the name of that overlap. A file name states the area its data
+    covers (as in the cache), so each file covers exactly the area it claims, also when the cache
+    held only part of the region at saving time: after a restore the app still knows what is
+    missing and loads it. (One file per group named after the whole bbox would claim data it does
+    not have, and a restore would then make the cache look complete.)"""
     out = Path(folder) / BUNDLE_DIR
     out.mkdir(parents=True, exist_ok=True)
     for old in out.glob("*.json.gz"):  # the bundle always reflects the latest save
         old.unlink()
-    s, w, n, e = bbox
     total = 0
     for group, paths in files.items():
-        seen: set = set()
-        elements = []
-        for p in paths:
+        for p in paths:  # newest first (overpass.plan): a later piece with the same overlap is skipped
+            pb = _piece_bbox(p)
+            rect = _overlap(pb, bbox) if pb else None
+            if rect is None:
+                continue
+            name = cache_path(group, rect).name + ".gz"
+            if (out / name).exists():
+                continue
+            s, w, n, e = rect
+            elements = []
             for el in load_json(Path(p)).get("elements", ()):
-                key = (el.get("type"), el.get("id"))
-                if key in seen:  # pieces overlap at their borders
-                    continue
                 b = _bounds(el)
                 # crop: cache pieces (e.g. padded PBF extracts) can be much larger than the region
                 if b is None or b[2] < s or b[0] > n or b[3] < w or b[1] > e:
                     continue
-                seen.add(key)
                 elements.append(el)
-        name = cache_path(group, bbox).name + ".gz"
-        tmp = out / (name + ".tmp")
-        with gzip.open(tmp, "wt", compresslevel=GZIP_LEVEL, encoding="utf-8") as f:
-            json.dump({"version": OSM_JSON_VERSION, "generator": "RenderOSM project data", "elements": elements}, f,
-                      separators=(",", ":"))
-        os.replace(tmp, out / name)
-        total += (out / name).stat().st_size
+            tmp = out / (name + ".tmp")
+            with gzip.open(tmp, "wt", compresslevel=GZIP_LEVEL, encoding="utf-8") as f:
+                json.dump({"version": OSM_JSON_VERSION, "generator": "RenderOSM project data",
+                           "elements": elements}, f, separators=(",", ":"))
+            os.replace(tmp, out / name)
+            total += (out / name).stat().st_size
     return total
 
 
@@ -103,5 +127,6 @@ def import_bundle(folder: str | Path) -> list[str]:
         with gzip.open(f, "rb") as src, open(tmp, "wb") as dst:
             shutil.copyfileobj(src, dst, 1 << 20)
         os.replace(tmp, target)
-        imported.append(group)
+        if group not in imported:
+            imported.append(group)
     return imported
