@@ -3,6 +3,22 @@
 Changes in each release of Render OSM, newest first. For how things work inside, see
 [DESIGN.md](DESIGN.md).
 
+## 0.4.1
+
+### Fixes
+
+* **Empty maps after restoring a project's map data:** a project saved while its region was only
+  partly cached stored that partial data as if it covered the whole region. Once it was restored
+  (e.g. after deleting a cached area in the Cache tab), the region looked completely cached, so no
+  data was loaded and the map rendered nearly empty. The map data is now stored piece by piece, each
+  piece named after the area it really covers, so the app still loads what is missing.
+
+### Upgrading from 0.4.0
+
+* A project saved with 0.4.0 or earlier from a partly cached region may carry incomplete map data.
+  If a region renders nearly empty although the Region tab says "all data cached", delete the
+  project's `osm` folder and the region's cached area (Cache tab), load the data again and save.
+
 ## 0.4.0
 
 ### Rotated regions and free proportions
