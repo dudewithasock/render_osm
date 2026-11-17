@@ -46,9 +46,11 @@ class Output:
     width: int = 3000
     height: int = 2250
     dpi: int = 300
+    # Off: resizing the region in the picker may change its shape; the image height follows.
+    lock_aspect: bool = True
 
     def to_dict(self):
-        return {"width": self.width, "height": self.height, "dpi": self.dpi}
+        return {"width": self.width, "height": self.height, "dpi": self.dpi, "lock_aspect": self.lock_aspect}
 
     @classmethod
     def from_dict(cls, d):
@@ -56,6 +58,7 @@ class Output:
         for k in ("width", "height", "dpi"):
             if k in d:
                 setattr(o, k, int(d[k]))
+        o.lock_aspect = bool(d.get("lock_aspect", True))
         return o
 
 

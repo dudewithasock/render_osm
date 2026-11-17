@@ -56,9 +56,9 @@ More: [Blueprint at 100 % zoom with the layer filter](examples/screenshot_layers
 |---|---|
 | **Region** | Place search (Nominatim), interesting-place presets, a name that follows the region automatically (unless you type one), center and width, *Use current view* (take the region from the Region Picker or a zoomed Map view), data source, and a "load missing data" control |
 | **Layers** | Feature filter: water, nature, land use, buildings, road classes, rail, points (trees, traffic signs and signals, stops, POIs) and labels, with live feature counts |
-| **Output** | Image size presets (screen, A4/A3/A2 @ 300 dpi, posters), DPI, preview quality, render and export |
+| **Output** | Image size presets (screen, A4/A3/A2 @ 300 dpi, posters), DPI, *Lock aspect ratio* (off: the region can take any shape), the region's rotation, preview quality, render and export |
 | **Map** | The rendered map: scroll bars, smooth zoom, 100 % = one image pixel per screen pixel |
-| **Region Picker** | OSM tile map with the region rectangle. Drag it, resize it, or draw a new one. Cached areas are outlined in blue |
+| **Region Picker** | OSM tile map with the region rectangle. Move it by its center handle, resize it at the corners, rotate it with the round handle, or draw a new one. A rotated region shows a dashed box: the area whose data is loaded. Cached areas are outlined in blue |
 | **Style** | Style preset plus about 120 parameters (colors, widths, patterns, effects, frame and title); save your own styles |
 | **Projects** | Save and load region + layers + style + output together with the render and, optionally, the map data (*with map data*); thumbnail gallery |
 | **Log** | Messages, download and render errors |
@@ -69,8 +69,9 @@ Every panel is dockable: drag tabs to rearrange, and use *View → Restore Layou
 
 <img src="examples/screenshot_region_picker.jpg" width="640" alt="Region picker">
 
-*The Region Picker: drag the rectangle to move the region, drag a corner to resize it,
-Shift-drag to draw a new one. The rectangle always has the aspect ratio of the output image.*
+*The Region Picker: drag the center handle to move the region, a corner to resize it, the round
+handle to rotate it; Shift-drag draws a new one. Dragging anywhere else pans the map. The rectangle
+has the aspect ratio of the output image unless* Lock aspect ratio *is off.*
 
 ### Navigation (map view and region picker)
 
@@ -83,7 +84,8 @@ Shift-drag to draw a new one. The rectangle always has the aspect ratio of the o
 | `F` or `0`, `1`, `+`/`-`, arrows | fit, actual pixels, zoom, pan |
 | `R` / `Shift+R` | render preview / full resolution |
 | ⌘S, ⌘O, ⌘E | save project, open project, export image |
-| Picker: drag rectangle / corner | move / resize the region (aspect follows the output) |
+| Picker: drag center handle / corner | move / resize the region (aspect follows the output unless unlocked) |
+| Picker: drag round handle | rotate the region (Shift: 15° steps; double-click it: back to 0°) |
 | Picker: Shift-drag or right-drag | draw a new region |
 | Picker: double-click | center the region there |
 
@@ -123,7 +125,12 @@ the app's config folder (`styles/*.json`).
 
 The first render of an area scans the file once (about a minute for a 225 MB district file)
 and caches a generous area around the region, so moving or resizing the region nearby loads
-instantly. Reading `.osm.pbf` files needs the `osmium` package (included in `requirements.txt`).
+instantly. Because every scan reads the whole file anyway, it extracts about 60 % more on every
+side (rounded to 0.01°) with all layer groups: for a small region the cached area is several times
+larger than the region, and nearby regions or other layers need no further scan. While data loads,
+the status shows its source: a drive icon and the file name for a local file, a cloud icon and
+*Overpass API* for an online download. Reading `.osm.pbf` files needs the `osmium` package
+(included in `requirements.txt`).
 Geofabrik updates its extracts daily; download a new file whenever you want fresher data.
 
 ### Overpass API: quotas and limitations
@@ -176,6 +183,7 @@ so samples on both sides of each coastline segment vote which areas of the map a
 ```bash
 python main.py render --lat 50.7340 --lon 7.1000 --width-km 2.5 --name Bonn \
        --style Watercolor --size 3508x4961 --dpi 300 -o bonn.png
+python main.py render --lat 50.9385 --lon 6.958 --width-km 2 --rotation 30 --style Vintage -o koeln_30.png
 python main.py render --project "~/Documents/RenderOSM Projects/Köln" -o koeln.png
 python main.py render --help
 ```

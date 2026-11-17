@@ -106,7 +106,7 @@ class RegionPanel:
         if imgui.is_item_hovered():
             imgui.set_tooltip("Set the region to the area visible in the Region Picker, or in the Map view\n"
                               "when it shows a (zoomed) render. The region keeps the output's aspect\n"
-                              "ratio and is the largest one that fits inside the visible area.")
+                              "ratio and its rotation, and is the largest one that fits the visible area.")
         if changed:
             app.on_region_changed()
 
@@ -176,7 +176,7 @@ class RegionPanel:
             spin = "|/-\\"[int(time.time() * 8) % 4]
             el = time.time() - ds.started
             extra = f" · {fmt_bytes(ds.bytes)}" if ds.bytes else ""
-            imgui.text_wrapped(f"{spin} {ds.message} ({el:.0f}s{extra})")
+            imgui.text_wrapped(f"{spin} {ds.display} ({el:.0f}s{extra})")
         else:
             imgui.begin_disabled(not missing)
             if imgui.button(f"{fa.ICON_FA_DOWNLOAD} Load missing data"):

@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from config import AppSettings, ensure_dirs
-from geo import Region, expand_bbox
+from geo import Region, expand_bbox, normalize_deg
 from osm import overpass, parse, pbf
 from osm.layers import groups_for_layers
 from project import Project, load_project
@@ -56,6 +56,8 @@ def main(argv: list[str] | None = None):
     ap.add_argument("--lon", type=float)
     ap.add_argument("--width-km", type=float, default=3.0)
     ap.add_argument("--name", default="")
+    ap.add_argument("--rotation", type=float, default=None,
+                    help="turn the region clockwise by this many degrees (the map shows it upright)")
     ap.add_argument("--style", default=None, help="built-in style name: " + ", ".join(p["name"] for p in S.PRESETS))
     ap.add_argument("--size", default=None, help="WIDTHxHEIGHT in pixels, e.g. 3508x4961")
     ap.add_argument("--dpi", type=int, default=None)
@@ -73,6 +75,8 @@ def main(argv: list[str] | None = None):
         proj = Project()
         proj.region = Region(a.lat, a.lon, a.width_km, a.name)
         proj.name = a.name or "map"
+    if a.rotation is not None:
+        proj.region.rotation = normalize_deg(a.rotation)
     if a.style:
         if a.style not in S.PRESET_BY_NAME:
             ap.error(f"unknown style {a.style!r}")

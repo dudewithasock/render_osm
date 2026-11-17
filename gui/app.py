@@ -21,7 +21,7 @@ from osm import bundle, pbf
 from osm.layers import groups_for_layers
 from project import Project, delete_project, load_project, save_project
 from render import style as S
-from render.layout import page_layout
+from render.layout import height_for_aspect, page_layout
 
 from . import texture
 from .map_view import MapView
@@ -136,6 +136,15 @@ class App(WindowMixin):
         o = self.project.output
         return page_layout(o.width, o.height, self.project.style).aspect
 
+    def set_map_aspect(self, aspect: float):
+        """Give the map area a new height/width ratio by changing the image height (the width in
+        pixels stays). Used when the region is resized freely (aspect ratio unlocked)."""
+        o = self.project.output
+        h = max(256, min(20000, height_for_aspect(o.width, aspect, self.project.style)))
+        if h != o.height:
+            o.height = h
+            self.on_output_changed()
+
     def region_bbox(self):
         """(s, w, n, e) of the area the map shows."""
         return self.project.region.bbox(self.map_aspect())
@@ -240,6 +249,7 @@ class App(WindowMixin):
         picker when both are visible. The new region keeps the output's aspect ratio and is the
         largest one that fits inside the visible area."""
         picker_frame, view_frame = self.picker.last_frame, self.view.last_frame
+        r = self.project.region
         if picker_frame >= 0 and picker_frame >= view_frame:
             s, w, n, e = self.picker.visible_bbox()
             source = "Region Picker"
@@ -256,21 +266,31 @@ class App(WindowMixin):
             if x1 - x0 < 2 or y1 - y0 < 2:
                 log("The visible part of the image contains no map", error=True)
                 return
+            # The image shows the rendered region upright: the visible rect is a rectangle turned by
+            # that region's rotation, so the new region takes the same rotation and fits in image space.
             fr = MapFrame(self._render_region, lay.map_w, lay.map_h, lay.map_x, lay.map_y)
-            w, n = fr.unproject(x0, y0)
-            e, s = fr.unproject(x1, y1)
-            source = "Map view"
-        # Both views are Web Mercator, so take the center in Mercator space and convert the visible
-        # size to ground kilometers with the scale factor at that latitude.
+            lon_c, lat_c = fr.unproject((x0 + x1) / 2, (y0 + y1) / 2)
+            w_px = min(x1 - x0, (y1 - y0) / max(1e-6, self.map_aspect()))
+            r.center_lat, r.center_lon = float(lat_c), float(lon_c)
+            r.rotation = fr.rotation
+            r.width_km = max(0.1, min(80.0, w_px * fr.meters_per_px / 1000.0))
+            self.on_region_changed(reframe=True)
+            log(f"Region set from the Map view: {r.width_km:.2f} km wide")
+            return
+        # The picker is Web Mercator, north up: take the center in Mercator space and convert the
+        # visible size to ground kilometers with the scale factor at that latitude. A rotated region
+        # keeps its rotation and becomes the largest one whose turned rectangle fits in the view.
         mx0, my0 = merc(w, s)
         mx1, my1 = merc(e, n)
         lon_c, lat_c = unmerc((mx0 + mx1) / 2, (my0 + my1) / 2)
         k = 1.0 / math.cos(math.radians(float(lat_c)))
         vis_w_km = abs(float(mx1 - mx0)) / k / 1000.0
         vis_h_km = abs(float(my1 - my0)) / k / 1000.0
-        r = self.project.region
+        asp = max(1e-6, self.map_aspect())
+        a = math.radians(r.rotation)
+        ca, sa = abs(math.cos(a)), abs(math.sin(a))
         r.center_lat, r.center_lon = float(lat_c), float(lon_c)
-        r.width_km = max(0.1, min(80.0, min(vis_w_km, vis_h_km / max(1e-6, self.map_aspect()))))
+        r.width_km = max(0.1, min(80.0, min(vis_w_km / (ca + asp * sa), vis_h_km / (sa + asp * ca))))
         # coming from the Map view, move the picker to the new region; from the picker, keep its view
         self.on_region_changed(reframe=source == "Map view")
         log(f"Region set from the {source}: {r.width_km:.2f} km wide")

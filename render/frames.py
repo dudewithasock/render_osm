@@ -20,15 +20,65 @@ def nice_step(span: float, target: int = 6) -> float:
     return min(NICE_DEG, key=lambda s: abs(math.log(s / raw)))
 
 
-def graticule(r):
-    """(lon_ticks, lat_ticks, step) with pixel positions along the map rect."""
-    s, w, n, e = r.frame.bbox()
-    step = nice_step(e - w, 5)
-    lons = np.arange(math.ceil(w / step) * step, e, step)
-    lats = np.arange(math.ceil(s / step) * step, n, step)
-    lx = [(float(lon), r.frame.project_one(lon, (s + n) / 2)[0]) for lon in lons]
-    ly = [(float(lat), r.frame.project_one((w + e) / 2, lat)[1]) for lat in lats]
-    return lx, ly, step
+class Graticule:
+    """Meridians and parallels of the map, as edge crossings and line segments in image pixels.
+
+    Lines of constant longitude or latitude are straight in Web Mercator. On a rotated map they are
+    still straight but slanted, so instead of x/y positions this keeps where each line crosses each
+    edge of the map rect. The top/bottom edges are labelled with the family that crosses them more
+    steeply (meridians unless the map is turned by more than 45°), the left/right edges with the other.
+    """
+
+    def __init__(self, r, target: int = 5):
+        self.r = r
+        lay, fr = r.lay, r.frame
+        self.rect = (lay.map_x, lay.map_y, lay.map_x + lay.map_w, lay.map_y + lay.map_h)
+        s, w, n, e = fr.bbox()
+        self.bbox = (s, w, n, e)
+        self.step = nice_step(e - w, target)
+        a = math.radians(fr.rotation)
+        self.h_lon = abs(math.cos(a)) >= abs(math.sin(a))  # meridians cross the top/bottom edges
+
+    def values(self, is_lon: bool, step: float) -> np.ndarray:
+        s, w, n, e = self.bbox
+        lo, hi = (w, e) if is_lon else (s, n)
+        return np.arange(math.ceil(lo / step) * step, hi, step)
+
+    def segment(self, v: float, is_lon: bool):
+        """Two image points far apart on the line (the map clip trims it)."""
+        s, w, n, e = self.bbox
+        dy, dx = n - s, e - w
+        a = (v, s - dy) if is_lon else (w - dx, v)
+        b = (v, n + dy) if is_lon else (e + dx, v)
+        return self.r.frame.project_one(*a), self.r.frame.project_one(*b)
+
+    def crossings(self, edge: str, step: float | None = None) -> list[tuple[float, float, bool]]:
+        """(value, position along the edge, is_lon) of the lines crossing an edge, by position.
+        Top/bottom positions are x, left/right positions are y."""
+        is_lon = self.h_lon if edge in ("top", "bottom") else not self.h_lon
+        x0, y0, x1, y1 = self.rect
+        out = []
+        for v in self.values(is_lon, step or self.step):
+            (ax, ay), (bx, by) = self.segment(float(v), is_lon)
+            if edge in ("top", "bottom"):
+                y = y0 if edge == "top" else y1
+                if abs(by - ay) < 1e-9:
+                    continue
+                pos = ax + (y - ay) / (by - ay) * (bx - ax)
+                if x0 <= pos <= x1:
+                    out.append((float(v), pos, is_lon))
+            else:
+                x = x0 if edge == "left" else x1
+                if abs(bx - ax) < 1e-9:
+                    continue
+                pos = ay + (x - ax) / (bx - ax) * (by - ay)
+                if y0 <= pos <= y1:
+                    out.append((float(v), pos, is_lon))
+        return sorted(out, key=lambda c: c[1])
+
+
+def graticule(r) -> Graticule:
+    return Graticule(r)
 
 
 def _deg_label(v: float, step: float, lat: bool) -> str:
@@ -43,41 +93,25 @@ def draw_grid(r):
     st = r.st
     if not st["grid.show"]:
         return
-    lay = r.lay
-    lx, ly, step = graticule(r)
+    g = graticule(r)
     c = r.c
     col = st["grid.color"]
     p = stroke(col, 0.6 * r.u)
     pf = stroke(col, 0.35 * r.u, 0.45)
-    x0, y0, x1, y1 = lay.map_x, lay.map_y, lay.map_x + lay.map_w, lay.map_y + lay.map_h
-    # fine grid (fifths) for a drafting look
-    if len(lx) >= 2:
-        dx = (lx[1][1] - lx[0][1]) / 5
-        x = lx[0][1] - dx * 5
-        while x < x1:
-            if x > x0:
-                c.drawLine(x, y0, x, y1, pf)
-            x += dx
-    if len(ly) >= 2:
-        dy = (ly[1][1] - ly[0][1]) / 5
-        y = ly[0][1] - dy * 5
-        while (dy < 0 and y > y0) or (dy > 0 and y < y1):
-            if y0 < y < y1:
-                c.drawLine(x0, y, x1, y, pf)
-            y += dy
-            if abs(dy) < 1:
-                break
-    for _, x in lx:
-        c.drawLine(x, y0, x, y1, p)
-    for _, y in ly:
-        c.drawLine(x0, y, x1, y, p)
+    # fine grid (fifths of the step) for a drafting look, then the main lines
+    for step, paint in ((g.step / 5, pf), (g.step, p)):
+        for is_lon in (True, False):
+            for v in g.values(is_lon, step):
+                (ax, ay), (bx, by) = g.segment(float(v), is_lon)
+                c.drawLine(ax, ay, bx, by, paint)
     if st["grid.labels"]:
         font = make_font(st["labels.font"], 7 * r.u)
         tp = fill(st["grid.color"], 1.0 / max(0.05, parse_color(col)[3]))
-        for v, x in lx:
-            c.drawString(_deg_label(v, step, False), x + 2 * r.u, y0 + 9 * r.u, font, tp)
-        for v, y in ly:
-            c.drawString(_deg_label(v, step, True), x0 + 2 * r.u, y - 2 * r.u, font, tp)
+        x0, y0 = g.rect[0], g.rect[1]
+        for v, x, is_lon in g.crossings("top"):
+            c.drawString(_deg_label(v, g.step, not is_lon), x + 2 * r.u, y0 + 9 * r.u, font, tp)
+        for v, y, is_lon in g.crossings("left"):
+            c.drawString(_deg_label(v, g.step, not is_lon), x0 + 2 * r.u, y - 2 * r.u, font, tp)
 
 
 # ----------------------------------------------------------------------------------------------- frames
@@ -103,66 +137,60 @@ def draw_frame(r):
         _frame_blueprint(r, rect, col, fw)
 
 
+def _bands(g: Graticule, edge: str, lo: float, hi: float) -> list[tuple[float, float]]:
+    """Dark intervals of the alternating border along one edge: every other fifth of the graticule
+    step, counted globally (value / (step/5)) so the pattern lines up at the corners and with the
+    coordinates, whichever way the map is turned."""
+    fine = g.step / 5
+    cr = g.crossings(edge, fine)
+    if not cr:
+        return [(lo, hi)]
+    ks = [round(v / fine) for v, _pos, _f in cr]
+    pos = [q for _v, q, _f in cr]
+    rising = len(ks) < 2 or ks[1] > ks[0]
+    marks = [lo] + pos + [hi]
+    # band index of each interval: the lower fine line bounding it
+    idx = [ks[0] - 1 if rising else ks[0]]
+    idx += [min(ks[i], ks[i + 1]) for i in range(len(ks) - 1)]
+    idx += [ks[-1] if rising else ks[-1] - 1]
+    return [(marks[i], marks[i + 1]) for i in range(len(marks) - 1) if idx[i] % 2 == 0 and marks[i + 1] > marks[i]]
+
+
 def _frame_ticks(r, rect: skia.Rect, col, fw):
     """Antique border: alternating dark/light bands marking graticule subdivisions."""
     c, u = r.c, r.u
     bw = 6 * u
     outer = rect.makeOutset(bw, bw)
-    lx, ly, step = graticule(r)
+    g = graticule(r)
     # Paper-colored band between the outer and inner frame rect (even-odd: the map stays visible).
     band = skia.Path()
     band.setFillType(skia.PathFillType.kEvenOdd)
     band.addRect(outer)
     band.addRect(rect)
     c.drawPath(band, fill(r.st["background"]))
-    # subdivisions: 5 per graticule step
-    def edges(ticks, lo, hi):
-        """Subdivision positions (fifths of the graticule step) covering [lo, hi], extended outward
-        from the first graticule line so the pattern lines up with the coordinates."""
-        if len(ticks) >= 2:
-            d = (ticks[1][1] - ticks[0][1]) / 5
-        else:
-            d = (hi - lo) / 10 if hi > lo else 10
-        pos = []
-        start = ticks[0][1] if ticks else lo
-        x = start
-        while (x - lo) * (1 if d > 0 else -1) > 0 and abs(d) > 0.5:
-            x -= d
-        k = 0
-        while (hi - x) * (1 if d > 0 else -1) > 0 and abs(d) > 0.5 and k < 2000:
-            pos.append(x)
-            x += d
-            k += 1
-        return pos
-    xs = edges(lx, rect.left(), rect.right())
-    ys = sorted(edges(ly, rect.bottom(), rect.top()))
     # Every other subdivision is filled dark: the classic alternating border of engraved maps.
     dark = fill(col)
-    for i in range(len(xs)):
-        a, b = max(rect.left(), xs[i]), min(rect.right(), xs[i + 1] if i + 1 < len(xs) else rect.right())
-        if b > a and i % 2 == 0:
-            c.drawRect(skia.Rect.MakeLTRB(a, outer.top(), b, rect.top()), dark)
-            c.drawRect(skia.Rect.MakeLTRB(a, rect.bottom(), b, outer.bottom()), dark)
-    for i in range(len(ys)):
-        a, b = max(rect.top(), ys[i]), min(rect.bottom(), ys[i + 1] if i + 1 < len(ys) else rect.bottom())
-        if b > a and i % 2 == 0:
-            c.drawRect(skia.Rect.MakeLTRB(outer.left(), a, rect.left(), b), dark)
-            c.drawRect(skia.Rect.MakeLTRB(rect.right(), a, outer.right(), b), dark)
+    for a, b in _bands(g, "top", rect.left(), rect.right()):
+        c.drawRect(skia.Rect.MakeLTRB(a, outer.top(), b, rect.top()), dark)
+    for a, b in _bands(g, "bottom", rect.left(), rect.right()):
+        c.drawRect(skia.Rect.MakeLTRB(a, rect.bottom(), b, outer.bottom()), dark)
+    for a, b in _bands(g, "left", rect.top(), rect.bottom()):
+        c.drawRect(skia.Rect.MakeLTRB(outer.left(), a, rect.left(), b), dark)
+    for a, b in _bands(g, "right", rect.top(), rect.bottom()):
+        c.drawRect(skia.Rect.MakeLTRB(rect.right(), a, outer.right(), b), dark)
     c.drawRect(rect, stroke(col, fw * 0.7))
     c.drawRect(outer, stroke(col, fw * 0.7))
     c.drawRect(outer.makeOutset(3 * u, 3 * u), stroke(col, fw * 1.6))
-    # degree labels in the margin if there is room
     # Degree labels only if the margin has room for them.
     if r.lay.margin > 16 * u:
         font = make_font(r.st["title.font"], 6.5 * u, italic=True)
         p = fill(col)
-        for v, x in lx:
-            t = _deg_label(v, step, False)
-            tw = font.measureText(t)
-            c.drawString(t, x - tw / 2, outer.top() - 6 * u, font, p)
-            c.drawString(t, x - tw / 2, outer.bottom() + 12 * u, font, p)
-        for v, y in ly:
-            t = _deg_label(v, step, True)
+        for edge, y in (("top", outer.top() - 6 * u), ("bottom", outer.bottom() + 12 * u)):
+            for v, x, is_lon in g.crossings(edge):
+                t = _deg_label(v, g.step, not is_lon)
+                c.drawString(t, x - font.measureText(t) / 2, y, font, p)
+        for v, y, is_lon in g.crossings("left"):
+            t = _deg_label(v, g.step, not is_lon)
             c.save()
             c.translate(outer.left() - 6 * u, y)
             c.rotate(-90)
@@ -177,23 +205,24 @@ def _frame_blueprint(r, rect: skia.Rect, col, fw):
     g = 7 * u
     outer = rect.makeOutset(g, g)
     c.drawRect(outer, stroke(col, fw * 1.6))
-    lx, ly, step = graticule(r)
+    gr = graticule(r)
     tick = stroke(col, fw * 0.8)
     font = make_font("JetBrains Mono", 6.0 * u)  # bundled (render/fonts)
     p = fill(col)
-    for v, x in lx:
+    for v, x, is_lon in gr.crossings("top"):
         c.drawLine(x, outer.top(), x, rect.top(), tick)
+        c.drawString(_deg_label(v, gr.step, not is_lon), x + 1.5 * u, outer.top() - 2.5 * u, font, p)
+    for _v, x, _f in gr.crossings("bottom"):
         c.drawLine(x, rect.bottom(), x, outer.bottom(), tick)
-        t = _deg_label(v, step, False)
-        c.drawString(t, x + 1.5 * u, outer.top() - 2.5 * u, font, p)
-    for v, y in ly:
+    for v, y, is_lon in gr.crossings("left"):
         c.drawLine(outer.left(), y, rect.left(), y, tick)
-        c.drawLine(rect.right(), y, outer.right(), y, tick)
         c.save()
         c.translate(outer.left() - 2.5 * u, y - 1.5 * u)
         c.rotate(-90)
-        c.drawString(_deg_label(v, step, True), 0, 0, font, p)
+        c.drawString(_deg_label(v, gr.step, not is_lon), 0, 0, font, p)
         c.restore()
+    for _v, y, _f in gr.crossings("right"):
+        c.drawLine(rect.right(), y, outer.right(), y, tick)
     # registration crosses in the corners
     s = 5 * u
     for x, y in ((outer.left(), outer.top()), (outer.right(), outer.top()),

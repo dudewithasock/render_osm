@@ -17,17 +17,21 @@ from .style import parse_color
 
 # ----------------------------------------------------------------------------------------------- compass
 def draw_compass(r):
-    """North arrow or compass rose in the top-right corner of the map (north is always up)."""
+    """North arrow or compass rose in the top-right corner of the map, turned to true north."""
     st = r.st
     kind = st["compass.style"]
     if kind == "none":
         return
     lay, u, c = r.lay, r.u, r.c
+    # A region turned clockwise on the map shows north turned counter-clockwise in the image.
+    north = -r.frame.rotation
     col = st["compass.color"]
     bg = st["background"]
     if kind == "arrow":
         s = 26 * u
         cx, cy = lay.map_x + lay.map_w - s * 1.3, lay.map_y + s * 1.9
+        c.save()
+        c.rotate(north, cx, cy)
         left, right = skia.Path(), skia.Path()
         left.moveTo(cx, cy - s)
         left.lineTo(cx - s * 0.38, cy + s * 0.55)
@@ -44,10 +48,13 @@ def draw_compass(r):
         font = make_font(st["title.font"], s * 0.55, bold=True)
         tw = font.measureText("N")
         c.drawString("N", cx - tw / 2, cy - s * 1.15, font, fill(col))
+        c.restore()
         return
     # compass rose
     R = 42 * u
     cx, cy = lay.map_x + lay.map_w - R * 1.45, lay.map_y + R * 1.55
+    c.save()
+    c.rotate(north, cx, cy)
     c.drawCircle(cx, cy, R * 0.98, fill(bg, 0.55))
     ring = stroke(col, 0.7 * u)
     c.drawCircle(cx, cy, R * 0.98, ring)
@@ -87,6 +94,7 @@ def draw_compass(r):
         tw = font.measureText(txt)
         x, y = cx + math.sin(a) * dist, cy - math.cos(a) * dist
         c.drawString(txt, x - tw / 2, y + R * 0.085, font, fill(col))
+    c.restore()
 
 
 # ----------------------------------------------------------------------------------------------- scale bar

@@ -4,6 +4,7 @@ from __future__ import annotations
 from imgui_bundle import ImVec2, imgui
 from imgui_bundle import icons_fontawesome_6 as fa
 
+from geo import normalize_deg
 from project import SIZE_PRESETS
 
 from .common import ACCENT, em, help_marker
@@ -51,6 +52,28 @@ class OutputPanel:
             o.dpi = max(30, min(1200, d))
         imgui.same_line()
         imgui.text_disabled(f"= {o.width / o.dpi * 2.54:.1f} × {o.height / o.dpi * 2.54:.1f} cm")
+        _, o.lock_aspect = imgui.checkbox("Lock aspect ratio", o.lock_aspect)
+        imgui.set_item_tooltip("On: resizing the region in the Region Picker keeps the image's proportions.\n"
+                               "Off: the region can take any shape; the image height follows it (the width\n"
+                               "in pixels stays), and the size preset shows Custom.")
+        # Rotation belongs to the region (saved with it); it is set here because it decides how the
+        # map sits in the image.
+        r = app.project.region
+        imgui.set_next_item_width(-em(7.5))
+        c, rot = imgui.slider_float("Rotation", float(r.rotation), -180.0, 180.0, "%.1f°")
+        if c:
+            r.rotation = normalize_deg(rot)
+            app.on_region_changed()
+        imgui.set_item_tooltip("Turns the region clockwise on the map; the image shows it upright and the\n"
+                               "compass points to true north. Also: drag the round handle above the region\n"
+                               "in the Region Picker (Shift: 15° steps). Cmd/Ctrl+click to type a value.")
+        imgui.same_line()
+        imgui.begin_disabled(abs(r.rotation) < 0.05)
+        if imgui.small_button("0°"):
+            r.rotation = 0.0
+            app.on_region_changed()
+        imgui.end_disabled()
+        imgui.set_item_tooltip("Upright again (north up)")
         # Effects allocate several full-size float images; warn before a render runs out of memory.
         mp = o.width * o.height / 1e6
         if mp > 40:

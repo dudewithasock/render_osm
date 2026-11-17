@@ -42,39 +42,39 @@ Design goals, in priority order:
 
 ### 1.1 Module map
 
-| Module | Lines | Responsibility |
-|---|---:|---|
-| [`main.py`](../main.py) | 19 | Entry point: GUI, or `main.py render …` for the CLI |
-| [`config.py`](../config.py) | 140 | App name and version, per-platform folders, `AppSettings` |
-| [`geo.py`](../geo.py) | 151 | Web Mercator projection, `Region`, `MapFrame` (lon/lat to pixels) |
-| [`engine.py`](../engine.py) | 218 | Render worker process and its client (queues, shared memory) |
-| [`project.py`](../project.py) | 222 | Project model, save/load, size and region presets |
-| [`cli.py`](../cli.py) | 110 | Headless rendering |
-| [`osm/layers.py`](../osm/layers.py) | 309 | Layer catalogue, fetch groups, Overpass selectors, tag classification |
-| [`osm/overpass.py`](../osm/overpass.py) | 324 | Overpass client: queries, retries, per-group disk cache |
-| [`osm/pbf.py`](../osm/pbf.py) | 204 | Extraction from local `.osm.pbf` files (pyosmium) |
-| [`osm/bundle.py`](../osm/bundle.py) | 101 | Project data bundles: cropped, gzipped copies of the cache in the project folder |
-| [`osm/cache_info.py`](../osm/cache_info.py) | 123 | Cache scan: downloaded areas, sizes, stale files (Cache tab) |
-| [`osm/parse.py`](../osm/parse.py) | 423 | Overpass-style JSON to numpy layers, multipolygon assembly |
-| [`render/style.py`](../render/style.py) | 537 | Style parameter schema, presets, colors, user styles |
-| [`render/layout.py`](../render/layout.py) | 45 | Page layout (margins, title band), shared by GUI and renderer |
-| [`render/pathutil.py`](../render/pathutil.py) | 123 | Projection, simplification, culling, numpy to skia path |
-| [`render/paint.py`](../render/paint.py) | 30 | Color and paint helpers |
-| [`render/renderer.py`](../render/renderer.py) | 490 | Render pipeline: areas, water, buildings, points, orchestration |
-| [`render/transport.py`](../render/transport.py) | 154 | Roads and railways (mixin of `Renderer`) |
-| [`render/sea.py`](../render/sea.py) | 96 | Sea polygons from coastlines |
-| [`render/labels.py`](../render/labels.py) | 547 | Label placement and text layout |
-| [`render/frames.py`](../render/frames.py) | 203 | Coordinate grid and frames |
-| [`render/typefaces.py`](../render/typefaces.py) | 74 | Bundled fonts (render/fonts/, SIL OFL): family → files |
-| [`render/overlays.py`](../render/overlays.py) | 356 | Compass, scale bar, titles, attribution |
-| [`render/fx.py`](../render/fx.py) | 341 | Noise, watercolor, waterlines, patterns, finishing pass |
-| [`gui/app.py`](../gui/app.py) | 708 | Application state, render scheduling, styles, projects |
-| [`gui/window.py`](../gui/window.py) | 371 | Window: toolbar, HUD, menus, status bar, dock layout, runner |
-| [`gui/map_view.py`](../gui/map_view.py) | 291 | Zoomable, scrollable view of the rendered image |
-| [`gui/region_picker.py`](../gui/region_picker.py) | 439 | Slippy map with the editable region rectangle |
-| [`gui/services.py`](../gui/services.py) | 453 | Data loading, place search, tile loading (background) |
-| [`gui/texture.py`](../gui/texture.py) | 74 | numpy to OpenGL textures |
-| [`gui/panels/`](../gui/panels/) | 999 | Region, Layers, Style, Output, Projects and Cache panels |
+| Module | Responsibility |
+|---|---|
+| [`main.py`](../main.py) | Entry point: GUI, or `main.py render …` for the CLI |
+| [`config.py`](../config.py) | App name and version, per-platform folders, `AppSettings` |
+| [`geo.py`](../geo.py) | Web Mercator projection, `Region`, `MapFrame` (lon/lat to pixels) |
+| [`engine.py`](../engine.py) | Render worker process and its client (queues, shared memory) |
+| [`project.py`](../project.py) | Project model, save/load, size and region presets |
+| [`cli.py`](../cli.py) | Headless rendering |
+| [`osm/layers.py`](../osm/layers.py) | Layer catalogue, fetch groups, Overpass selectors, tag classification |
+| [`osm/overpass.py`](../osm/overpass.py) | Overpass client: queries, retries, per-group disk cache |
+| [`osm/pbf.py`](../osm/pbf.py) | Extraction from local `.osm.pbf` files (pyosmium) |
+| [`osm/bundle.py`](../osm/bundle.py) | Project data bundles: cropped, gzipped copies of the cache in the project folder |
+| [`osm/cache_info.py`](../osm/cache_info.py) | Cache scan: downloaded areas, sizes, stale files (Cache tab) |
+| [`osm/parse.py`](../osm/parse.py) | Overpass-style JSON to numpy layers, multipolygon assembly |
+| [`render/style.py`](../render/style.py) | Style parameter schema, presets, colors, user styles |
+| [`render/layout.py`](../render/layout.py) | Page layout (margins, title band), shared by GUI and renderer |
+| [`render/pathutil.py`](../render/pathutil.py) | Projection, simplification, culling, numpy to skia path |
+| [`render/paint.py`](../render/paint.py) | Color and paint helpers |
+| [`render/renderer.py`](../render/renderer.py) | Render pipeline: areas, water, buildings, points, orchestration |
+| [`render/transport.py`](../render/transport.py) | Roads and railways (mixin of `Renderer`) |
+| [`render/sea.py`](../render/sea.py) | Sea polygons from coastlines |
+| [`render/labels.py`](../render/labels.py) | Label placement and text layout |
+| [`render/frames.py`](../render/frames.py) | Coordinate grid and frames |
+| [`render/typefaces.py`](../render/typefaces.py) | Bundled fonts (render/fonts/, SIL OFL): family → files |
+| [`render/overlays.py`](../render/overlays.py) | Compass, scale bar, titles, attribution |
+| [`render/fx.py`](../render/fx.py) | Noise, watercolor, waterlines, patterns, finishing pass |
+| [`gui/app.py`](../gui/app.py) | Application state, render scheduling, styles, projects |
+| [`gui/window.py`](../gui/window.py) | Window: toolbar, HUD, menus, status bar, dock layout, runner |
+| [`gui/map_view.py`](../gui/map_view.py) | Zoomable, scrollable view of the rendered image |
+| [`gui/region_picker.py`](../gui/region_picker.py) | Slippy map with the editable region rectangle |
+| [`gui/services.py`](../gui/services.py) | Data loading, place search, tile loading (background) |
+| [`gui/texture.py`](../gui/texture.py) | numpy to OpenGL textures |
+| [`gui/panels/`](../gui/panels/) | Region, Layers, Style, Output, Projects and Cache panels |
 
 Modules are top-level (flat layout) and run from the repository root; sub-packages use relative
 imports internally and absolute imports (`from render import style`) across packages.
@@ -310,8 +310,11 @@ process and scans the file in two passes with pyosmium:
      0.03°) runs before the tag dict is built. Member ways' coordinates are always stored for step 3.
 3. **Assembly:** relations whose member geometry touches the bbox are emitted in Overpass format.
 
-The GUI and CLI extract a padded area (bbox grown by 60 %, snapped to 0.01°, clipped to the file's
-header bbox), so nearby regions are already cached. Measured on the 225 MB *Regierungsbezirk Köln*
+The GUI and CLI extract a padded area with **all** layer groups (bbox grown by 60 % per side,
+snapped outward to 0.01° ≈ 0.7 × 1.1 km, clipped to the file's header bbox), so nearby regions and
+other layer selections are already cached: a scan costs about the same for any bbox. For a small
+region the cached area is therefore several times its size (an 0.83 km Köln region: 3.5 × 3.3 km,
+90 MB). Measured on the 225 MB *Regierungsbezirk Köln*
 file: about 4.2 M objects pass the filters, 245 k are kept for a 5.5 × 7 km area, **≈ 60 s** in total.
 
 ### 5.4 Parsing into numpy layers
@@ -352,7 +355,10 @@ loop over features at render time. Details:
 variable. `request(bbox, groups, core)` replaces any pending request. For each request it plans the cache
 coverage per group and loads what is missing from a covering PBF (data source *Auto* or *Local only*,
 extracted with generous padding) or, from Overpass, only the uncovered rectangles. Then it increments
-`version`, which is part of the render signature, so new data triggers a re-render.
+`version`, which is part of the render signature, so new data triggers a re-render. `DataStatus`
+records the running job's `source` (PBF file name or "Overpass API") and `online`; its `display`
+prefixes every progress message with a drive or cloud icon and that source (Region panel, map
+overlay, status bar), and the "Data ready" log line names the source as well.
 `files_for(bbox, groups, core)` returns `{group: [piece paths]}` plus the groups not fully covered
 inside the region `core` (partial data is rendered right away) and is memoized for 3 s because the
 panels call it every frame (`App.map_files()` wraps it for the open project). `invalidate()` clears
@@ -403,15 +409,22 @@ sequenceDiagram
 
 ### 6.2 Coordinate systems and units
 
-* **Region:** center lat/lon plus ground width in km. The height follows the output aspect ratio
-  ([`render/layout.py`](../render/layout.py) `page_layout()`), so the region always fills the
-  map area exactly.
+* **Region:** center lat/lon, ground width in km and a rotation (degrees clockwise on the north-up
+  map). The height follows the output aspect ratio ([`render/layout.py`](../render/layout.py)
+  `page_layout()`), so the region always fills the map area exactly. With *Lock aspect ratio* off,
+  resizing the region in the picker changes the image height instead (`height_for_aspect()` solves
+  the layout for a wanted map aspect by bisection; the width in pixels stays).
 * **Page layout:** margin = `frame.margin × short side`; an optional title band of
   `title.size × u × 2.4`. The **map rect** is what remains; the GUI uses the same function to compute
   the bbox to fetch.
 * **Projection** ([`geo.py`](../geo.py) `MapFrame`): Web Mercator. Scale factor
   `k = 1/cos(lat_center)`; `merc_width = width_km × 1000 × k`; `s = map_w / merc_width` pixels per
   Mercator meter. `project()` converts an `(N, 2)` lon/lat array in one vectorized call.
+  **Rotation** turns the frame around its center: with north-up pixel offsets `(dx, dy)` from the
+  center, the image offsets are `(cos·dx + sin·dy, −sin·dx + cos·dy)`. Web Mercator is conformal, so
+  this is an exact rotation; everything drawn goes through `project()` and turns with it, while
+  horizontal labels stay upright. `bbox()` is the axis-aligned box around the turned frame (its
+  corners suffice, because lines of constant lon/lat are straight in Mercator): the area to load.
 * **Size unit `u`** = short image side / 1000. All style sizes (line widths, fonts, spacings) are in
   `u`, so a 50 % preview is an exact miniature of the export.
 * **Line unit** `lw = u × line_scale × auto`, with `auto = clamp((2.5 km / width_km)^0.4, 0.4, 1.8)`
@@ -581,7 +594,10 @@ stroked copy of the blob (round joins) drawn under the fill.
 [`render/frames.py`](../render/frames.py), [`render/overlays.py`](../render/overlays.py):
 
 * **Graticule:** a "nice" step from 0.0002° to 5° chosen for about 5 lines across the map; the grid
-  adds fifths as fine lines.
+  adds fifths as fine lines. `Graticule` keeps where each meridian and parallel crosses each edge of
+  the map rect, so frames and labels also work on a rotated map, where the lines are slanted. The
+  top/bottom edges carry the family that crosses them more steeply (meridians up to 45° of rotation),
+  the left/right edges the other.
 * **Frames:**
   * *line* and *double*
   * *ticks:* antique; a band with alternating dark segments at fifths of the graticule step and
@@ -589,7 +605,7 @@ stroked copy of the blob (round joins) drawn under the fill.
   * *blueprint:* outer and inner rectangles, coordinate ticks and labels in Menlo, registration
     crosses in the corners
 * **Compass:** an arrow (two-tone triangle with an N) or a rose (8 two-tone points, two rings,
-  5° ticks, N/E/S/W).
+  5° ticks, N/E/S/W), turned by −rotation so it points to true north.
 * **Scale bar:** a "nice" length (5 m … 100 km) closest to 18 % of the map width, four alternating
   segments on a semi-transparent plate.
 * **Titles** (`title.position`):
@@ -805,21 +821,32 @@ returns to the code-defined layout.
   (evicted textures are released).
 * **TileManager:** 2 download threads, tiles requested only while visible (`wanted` set), disk cache
   `tiles/<server>/<z>/<x>/<y>.png` reused for 30 days, failures retried after 30 s.
-* **Region rectangle:** the region's bbox for the current output aspect, with the outside dimmed,
-  corner handles and the name.
-* **Interactions:**
-  * drag inside the rectangle: move it
-  * drag a corner: resize it (the opposite corner stays fixed, the aspect is locked)
-  * Shift-drag or right-drag: draw a new rectangle
-  * double-click: re-center the region
-  * otherwise drag to pan; scroll zooms (0.2 levels per unit, the same ×1.15 as the map view)
+* **Region rectangle:** the region for the current output aspect, turned by its rotation, with the
+  outside dimmed, corner handles, a center (move) handle, a rotation handle and the name. The region
+  lives in local coordinates along its own edges: `world = center + R·local`. The outside of the
+  turned rectangle is dimmed as convex pieces that do not overlap (each outside point belongs to the
+  first edge it lies outside of; Sutherland-Hodgman clipping), so the translucent dim is even. A
+  rotated region also shows its axis-aligned box dashed: the area whose data is loaded.
+* **Interactions** (the drag mode is decided at mouse-down):
+  * drag the center handle: move the region. Only the handles act on the region; dragging anywhere
+    else pans, so a region that fills the view does not get in the way.
+  * drag a corner: resize (the opposite corner stays fixed; sizes are measured along the region's
+    own axes). Locked aspect: the width decides; unlocked: width and height are free and
+    `App.set_map_aspect()` adapts the image height, so the size preset shows *Custom*.
+  * drag the round handle above the top edge (a stem and knob, as in drawing programs): rotate;
+    the angle is the mouse direction around the center, Shift snaps to 15°, a double-click on the
+    handle resets to 0°. The angle is shown next to the knob while dragging.
+  * Shift-drag or right-drag: draw a new rectangle (aligned with the current rotation)
+  * double-click: re-center the region; scroll zooms (0.2 levels per unit, ×1.15 like the map view)
 
-  Region width in km is derived from the world-space width: `Δx × 2πR × cos(lat)`.
+  Region width in km is derived from the world-space width: `w × 2πR × cos(lat)`.
 * **Use current view** (Region panel, `App.region_from_view()`): takes the area visible in the picker,
   or, if the Map tab was drawn more recently, the visible part of the rendered map (clipped to the map
   area and unprojected with the `MapFrame` of the image on screen). Both views record the ImGui frame
-  in which they were last drawn, which tells which center tab is showing. The new region is centered
-  in Mercator space and is the largest rectangle with the output's aspect ratio that fits the view.
+  in which they were last drawn, which tells which center tab is showing. From the picker, the new
+  region keeps its rotation and is the largest turned rectangle with the output's aspect ratio that
+  fits the view. From the Map view, the visible image rect is itself a turned rectangle: the region
+  takes the rendered rotation and is fitted in image space.
 * **Region name** (shown in the picker's rectangle, the default map title and the name of new projects):
   automatic names follow the region. `App._auto_name()` waits until the region has not moved for 1.2 s,
   then asks Nominatim's reverse geocoder (`GeoSearch.reverse`, shared 1 request/s budget, cached per
@@ -894,16 +921,18 @@ A project is a folder `<projects_dir>/<slug(name)>/` ([`project.py`](../project.
   "name": "Bonn Blueprint",
   "created": "2026-11-14T11:43:20",
   "modified": "2026-11-14T11:43:20",
-  "region": {"center_lat": 50.734, "center_lon": 7.1, "width_km": 2.5, "name": "Bonn", "name_auto": true},
+  "region": {"center_lat": 50.734, "center_lon": 7.1, "width_km": 2.5, "name": "Bonn", "name_auto": true,
+             "rotation": 0.0},
   "layers": {"sea": true, "water": true, "buildings": true, "trees": false, "...": "..."},
   "style_name": "Blueprint",
   "style": {"background": "#1c4f86", "line_scale": 0.8, "frame.style": "blueprint", "...": "..."},
-  "output": {"width": 1200, "height": 1500, "dpi": 300}
+  "output": {"width": 1200, "height": 1500, "dpi": 300, "lock_aspect": true}
 }
 ```
 
-* **`region`**: center, ground width, name, and whether the name is automatic (`name_auto`; files
-  without it load as automatic).
+* **`region`**: center, ground width, name, whether the name is automatic (`name_auto`; files
+  without it load as automatic) and the rotation in degrees (files without it load upright).
+* **`output`**: size in pixels, DPI and *Lock aspect ratio* (files without it load locked).
 * **`layers`**: every layer key with its on/off state. On load, unknown keys are ignored and missing
   keys get their defaults.
 * **`style`**: only the parameters that differ from the schema defaults (the Blueprint example has 76

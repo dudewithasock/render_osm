@@ -1,8 +1,9 @@
 """Interactive region picker on top of slippy-map tiles.
 
-  two-finger scroll / wheel ... zoom          drag on the map ..... pan
-  drag the rectangle .......... move region   (setting "Scrolling zooms" off: scroll pans)
-  drag a corner handle ........ resize         Shift/right drag .... draw a new region
+  two-finger scroll / wheel ... zoom            drag on the map (also inside the region) ... pan
+  drag the center handle ...... move region     (setting "Scrolling zooms" off: scroll pans)
+  drag a corner handle ........ resize          Shift/right drag .... draw a new region
+  drag the round handle ....... rotate (Shift: 15° steps; double-click: back to 0°)
   double-click ................ center the region here
 """
 from __future__ import annotations
@@ -13,6 +14,7 @@ import time
 from imgui_bundle import ImVec2, hello_imgui, imgui
 
 from config import TILE_SERVERS
+from geo import EARTH_R, normalize_deg
 
 from .panels.common import fmt_bytes
 from .services import LRU, TileManager
@@ -38,6 +40,43 @@ def world_to_lonlat(x: float, y: float) -> tuple[float, float]:
 
 def _col(r, g, b, a=1.0) -> int:
     return imgui.get_color_u32(imgui.ImVec4(r, g, b, a))
+
+
+WORLD_M = 2 * math.pi * EARTH_R  # Mercator meters per world unit
+HANDLE_R = 9.0      # pick radius of the corner and center handles (points)
+KNOB_DIST = 30.0    # distance of the rotation handle above the region's top edge (points)
+
+
+def _clip(poly: list, a: ImVec2, b: ImVec2, keep_inside: bool) -> list:
+    """Sutherland-Hodgman: the part of a convex polygon on one side of the line a→b (inside = right
+    of the edge in y-down coordinates, i.e. the region's interior for its clockwise corners)."""
+    def side(p):
+        return (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+    out = []
+    for i, p in enumerate(poly):
+        q = poly[(i + 1) % len(poly)]
+        sp, sq = side(p), side(q)
+        ip, iq = (sp >= 0, sq >= 0) if keep_inside else (sp <= 0, sq <= 0)
+        if ip:
+            out.append(p)
+        if ip != iq and sp != sq:
+            k = sp / (sp - sq)
+            out.append(ImVec2(p.x + k * (q.x - p.x), p.y + k * (q.y - p.y)))
+    return out
+
+
+def _outside_parts(view: list, quad: list) -> list[list]:
+    """The view minus a convex quad, as convex pieces without overlap (each outside point belongs to
+    the first quad edge it lies outside of), so a translucent dim does not darken twice."""
+    parts = []
+    for i in range(4):
+        poly = list(view)
+        for j in range(i):
+            poly = _clip(poly, quad[j], quad[(j + 1) % 4], True)
+        poly = _clip(poly, quad[i], quad[(i + 1) % 4], False)
+        if len(poly) >= 3:
+            parts.append(poly)
+    return parts
 
 
 class RegionPicker:
@@ -123,23 +162,53 @@ class RegionPicker:
         lon_e, lat_s = world_to_lonlat(x1, min(1.0, y1))
         return lat_s, lon_w, lat_n, lon_e
 
-    def region_rect(self) -> tuple[ImVec2, ImVec2]:
+    # The region is a rectangle turned by `rotation` around its center. Local coordinates (lx, ly)
+    # run along its edges (x right, y down, in world units); world = center + R·local with the
+    # clockwise rotation R = [[cos, -sin], [sin, cos]] (y points down).
+    def _geom(self) -> tuple[float, float, float, float, float, float]:
+        """(cx, cy, half width, half height, cos, sin) of the region in world units."""
         r = self.app.project.region
-        s, w, n, e = r.bbox(self.app.map_aspect())
-        x0, y1 = lonlat_to_world(w, s)
-        x1, y0 = lonlat_to_world(e, n)
-        return self.w2s(x0, y0), self.w2s(x1, y1)
+        cx, cy = lonlat_to_world(r.center_lon, r.center_lat)
+        k = 1.0 / math.cos(math.radians(max(-85.0, min(85.0, r.center_lat))))
+        w = max(1e-9, r.width_km) * 1000.0 * k / WORLD_M
+        a = math.radians(r.rotation)
+        return cx, cy, w / 2, w * self.app.map_aspect() / 2, math.cos(a), math.sin(a)
 
-    def _set_region_from_world(self, x0, y0, x1, y1):
-        """Region from a world-space rectangle (width defines the size, center from the rect)."""
+    @staticmethod
+    def _l2w(g, lx, ly) -> tuple[float, float]:
+        cx, cy, _hw, _hh, c, s = g
+        return cx + c * lx - s * ly, cy + s * lx + c * ly
+
+    @staticmethod
+    def _w2l(g, wx, wy) -> tuple[float, float]:
+        cx, cy, _hw, _hh, c, s = g
+        dx, dy = wx - cx, wy - cy
+        return c * dx + s * dy, -s * dx + c * dy
+
+    def region_corners(self, g=None) -> list[ImVec2]:
+        """Screen corners of the region, clockwise: top-left, top-right, bottom-right, bottom-left."""
+        g = g or self._geom()
+        hw, hh = g[2], g[3]
+        return [self.w2s(*self._l2w(g, sx * hw, sy * hh)) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+
+    def _knob(self, g) -> tuple[ImVec2, ImVec2]:
+        """(middle of the top edge, rotation handle) on screen."""
+        top = self.w2s(*self._l2w(g, 0.0, -g[3]))
+        c, s = g[4], g[5]
+        return top, ImVec2(top.x + s * KNOB_DIST, top.y - c * KNOB_DIST)  # outward normal of the top edge
+
+    def _set_region(self, cx, cy, w, h, rotation=None):
+        """Region from a center and a size in world units. With an unlocked aspect ratio the image
+        height follows the new shape (App.set_map_aspect); otherwise only the width counts."""
         r = self.app.project.region
-        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
         lon, lat = world_to_lonlat(cx, cy)
-        width_merc = abs(x1 - x0) * 2 * math.pi * 6378137.0
         # world units -> Mercator meters (×2πR) -> ground meters (×cos lat)
-        width_km = width_merc * math.cos(math.radians(lat)) / 1000.0
         r.center_lat, r.center_lon = lat, lon
-        r.width_km = max(0.1, min(80.0, width_km))
+        r.width_km = max(0.1, min(80.0, w * WORLD_M * math.cos(math.radians(lat)) / 1000.0))
+        if rotation is not None:
+            r.rotation = normalize_deg(rotation)
+        if not self.app.project.output.lock_aspect and w > 0:
+            self.app.set_map_aspect(h / w)
         self.app.on_region_changed()
 
     # ------------------------------------------------------------------------------ gui
@@ -157,13 +226,16 @@ class RegionPicker:
         imgui.text_disabled("(?)")
         if imgui.is_item_hovered():
             imgui.set_tooltip(
-                "Two-finger scroll: zoom    Drag map: pan\n"
-                "Drag rectangle: move region    Drag corner: resize\n"
-                "Shift-drag or right-drag: draw a new region    Double-click: center region here")
+                "Two-finger scroll: zoom    Drag the map (also inside the region): pan\n"
+                "Drag the center handle: move the region    Drag a corner: resize\n"
+                "Drag the round handle: rotate (Shift: 15° steps, double-click: 0°)\n"
+                "Shift-drag or right-drag: draw a new region    Double-click: center the region here\n"
+                "Dashed box around a rotated region: the area whose map data is loaded")
         r = self.app.project.region
         asp = self.app.map_aspect()
         imgui.same_line()
-        imgui.text_disabled(f"Region {r.width_km:.2f} × {r.width_km * asp:.2f} km")
+        rot = f" · {r.rotation:.0f}°" if abs(r.rotation) >= 0.05 else ""
+        imgui.text_disabled(f"Region {r.width_km:.2f} × {r.width_km * asp:.2f} km{rot}")
         imgui.same_line()
         _, self.app.settings.show_cached_areas = imgui.checkbox("Cached areas", self.app.settings.show_cached_areas)
         imgui.set_item_tooltip("Outline the areas whose map data is already cached (no download needed)")
@@ -330,32 +402,82 @@ class RegionPicker:
         dl.add_text(ImVec2(x, y), color, txt)
 
     def _draw_region(self, dl):
-        a, b = self.region_rect()
+        g = self._geom()
+        quad = self.region_corners(g)
         accent = _col(0.98, 0.45, 0.10, 1.0)
-        dl.add_rect_filled(a, b, _col(0.98, 0.45, 0.10, 0.10))
-        # dim outside
         o, s = self._origin, self._size
-        dim = _col(0, 0, 0, 0.18)
-        dl.add_rect_filled(o, ImVec2(o.x + s.x, a.y), dim)
-        dl.add_rect_filled(ImVec2(o.x, b.y), ImVec2(o.x + s.x, o.y + s.y), dim)
-        dl.add_rect_filled(ImVec2(o.x, a.y), ImVec2(a.x, b.y), dim)
-        dl.add_rect_filled(ImVec2(b.x, a.y), ImVec2(o.x + s.x, b.y), dim)
-        dl.add_rect(a, b, _col(1, 1, 1, 0.9), 0.0, 4.0)
-        dl.add_rect(a, b, accent, 0.0, 2.0)
-        c = ImVec2((a.x + b.x) / 2, (a.y + b.y) / 2)
-        dl.add_line(ImVec2(c.x - 8, c.y), ImVec2(c.x + 8, c.y), accent, 1.5)
-        dl.add_line(ImVec2(c.x, c.y - 8), ImVec2(c.x, c.y + 8), accent, 1.5)
+        view = [o, ImVec2(o.x + s.x, o.y), ImVec2(o.x + s.x, o.y + s.y), ImVec2(o.x, o.y + s.y)]
+        dl.add_convex_poly_filled(quad, _col(0.98, 0.45, 0.10, 0.10))
+        # Dim everything outside the region (convex pieces, so no part is darkened twice).
+        if abs(quad[1].x - quad[0].x) + abs(quad[1].y - quad[0].y) > 1:
+            dim = _col(0, 0, 0, 0.18)
+            for part in _outside_parts(view, quad):
+                dl.add_convex_poly_filled(part, dim)
+        rotated = abs(self.app.project.region.rotation) >= 0.05
+        if rotated:
+            # The axis-aligned box around the region: the area whose OSM data is loaded.
+            x0, x1 = min(q.x for q in quad), max(q.x for q in quad)
+            y0, y1 = min(q.y for q in quad), max(q.y for q in quad)
+            self._dashed_rect(dl, ImVec2(x0, y0), ImVec2(x1, y1), _col(0.98, 0.45, 0.10, 0.85))
+        dl.add_polyline(quad, _col(1, 1, 1, 0.9), 4.0, imgui.ImDrawFlags_.closed)
+        dl.add_polyline(quad, accent, 2.0, imgui.ImDrawFlags_.closed)
+        # rotation handle: a stem from the top edge to a round knob (as in drawing programs)
+        top, knob = self._knob(g)
+        hot = self.mode == "rotate" or self._near(knob, HANDLE_R + 2)
+        dl.add_line(top, knob, _col(1, 1, 1, 0.9), 3.5)
+        dl.add_line(top, knob, accent, 1.5)
+        dl.add_circle_filled(knob, HANDLE_R, accent if hot else _col(1, 1, 1))
+        dl.add_circle(knob, HANDLE_R, accent, 0, 1.5)
+        if self.mode == "rotate":
+            txt = f"{self.app.project.region.rotation:.0f}°"
+            dl.add_text(ImVec2(knob.x + HANDLE_R + 4, knob.y - HANDLE_R - 8), _col(0.1, 0.1, 0.1), txt)
+        # corner handles (resize)
         hs = 5.0
-        for p in (a, b, ImVec2(a.x, b.y), ImVec2(b.x, a.y)):
+        for p in quad:
             dl.add_rect_filled(ImVec2(p.x - hs, p.y - hs), ImVec2(p.x + hs, p.y + hs), _col(1, 1, 1))
             dl.add_rect(ImVec2(p.x - hs, p.y - hs), ImVec2(p.x + hs, p.y + hs), accent, 0.0, 1.5)
+        # center handle (move): a filled disc with a cross, the only place that drags the region
+        c = self.w2s(g[0], g[1])
+        hot = self.mode == "move" or self._near(c, HANDLE_R + 2)
+        dl.add_circle_filled(c, HANDLE_R, accent if hot else _col(1, 1, 1, 0.92))
+        dl.add_circle(c, HANDLE_R, accent, 0, 1.5)
+        cross = _col(1, 1, 1) if hot else accent
+        dl.add_line(ImVec2(c.x - 5, c.y), ImVec2(c.x + 5, c.y), cross, 1.5)
+        dl.add_line(ImVec2(c.x, c.y - 5), ImVec2(c.x, c.y + 5), cross, 1.5)
         name = self.app.project.region.name
         if name:
-            dl.add_text(ImVec2(a.x + 6, a.y + 4), _col(0.1, 0.1, 0.1, 0.9), name)
+            # upright text at the top-left corner, nudged inward along the region's edges
+            tl = quad[0]
+            ux, uy = g[4], g[5]  # unit vector along the top edge (screen)
+            dl.add_text(ImVec2(tl.x + 6 * ux - 4 * uy, tl.y + 6 * uy + 4 * ux),
+                        _col(0.1, 0.1, 0.1, 0.9), name)
+
+    @staticmethod
+    def _dashed_rect(dl, a: ImVec2, b: ImVec2, col, dash=6.0, gap=4.0):
+        for p, q in ((ImVec2(a.x, a.y), ImVec2(b.x, a.y)), (ImVec2(b.x, a.y), ImVec2(b.x, b.y)),
+                     (ImVec2(b.x, b.y), ImVec2(a.x, b.y)), (ImVec2(a.x, b.y), ImVec2(a.x, a.y))):
+            length = math.hypot(q.x - p.x, q.y - p.y)
+            if length < 1:
+                continue
+            ux, uy = (q.x - p.x) / length, (q.y - p.y) / length
+            d = 0.0
+            while d < length:
+                e = min(length, d + dash)
+                dl.add_line(ImVec2(p.x + ux * d, p.y + uy * d), ImVec2(p.x + ux * e, p.y + uy * e), col, 1.2)
+                d = e + gap
+
+    @staticmethod
+    def _near(p: ImVec2, radius: float) -> bool:
+        m = imgui.get_io().mouse_pos
+        return (m.x - p.x) ** 2 + (m.y - p.y) ** 2 <= radius * radius
 
     def _interact(self, io, hovered, active):
         mouse = io.mouse_pos
         self.hover_lonlat = world_to_lonlat(*self.s2w(mouse)) if hovered else None
+        g = self._geom()
+        quad = self.region_corners(g)
+        center = self.w2s(g[0], g[1])
+        _top, knob = self._knob(g)
         if hovered:
             wy, wx = io.mouse_wheel, io.mouse_wheel_h
             if wy or wx:
@@ -370,40 +492,48 @@ class RegionPicker:
                     self.cx -= wx * step / s
                     self.cy -= wy * step / s
             if imgui.is_mouse_double_clicked(imgui.MouseButton_.left):
-                x, y = self.s2w(mouse)
-                lon, lat = world_to_lonlat(x, y)
                 r = self.app.project.region
-                r.center_lat, r.center_lon = lat, lon
+                if self._near(knob, HANDLE_R + 3):
+                    r.rotation = 0.0  # double-click on the rotation handle: upright again
+                else:
+                    lon, lat = world_to_lonlat(*self.s2w(mouse))
+                    r.center_lat, r.center_lon = lat, lon
                 self.app.on_region_changed()
-        a, b = self.region_rect()
+                self.mode = None
+                return
         clicked_l = imgui.is_mouse_clicked(imgui.MouseButton_.left) and hovered
         clicked_r = imgui.is_mouse_clicked(imgui.MouseButton_.right) and hovered
+        near = [i for i, p in enumerate(quad) if self._near(p, HANDLE_R)]
         if clicked_l or clicked_r:
-            corners = [a, b, ImVec2(a.x, b.y), ImVec2(b.x, a.y)]
-            opposite = [b, a, ImVec2(b.x, a.y), ImVec2(a.x, b.y)]
-            near = [i for i, p in enumerate(corners) if abs(p.x - mouse.x) < 9 and abs(p.y - mouse.y) < 9]
-            # Decide the drag mode once, at mouse-down: draw / resize (corner) / move (inside) / pan.
-            if clicked_r or io.key_shift:
+            # Decide the drag mode once, at mouse-down. Only the handles act on the region; dragging
+            # anywhere else pans, even inside a large region.
+            if clicked_r:
                 self.mode, self.drag_data = "draw", self.s2w(mouse)
+            elif self._near(knob, HANDLE_R + 3):
+                self.mode = "rotate"
             elif near:
-                self.mode, self.drag_data = "resize", self.s2w(opposite[near[0]])
-            elif a.x <= mouse.x <= b.x and a.y <= mouse.y <= b.y:
-                cx, cy = self.s2w(ImVec2((a.x + b.x) / 2, (a.y + b.y) / 2))
+                self.mode, self.drag_data = "resize", self._l2w(g, *self._opposite(g, near[0]))
+            elif self._near(center, HANDLE_R + 3):
                 mx, my = self.s2w(mouse)
-                self.mode, self.drag_data = "move", (cx - mx, cy - my)
+                self.mode, self.drag_data = "move", (g[0] - mx, g[1] - my)
+            elif io.key_shift:
+                self.mode, self.drag_data = "draw", self.s2w(mouse)
             else:
                 self.mode, self._pan_target = "pan", None
         if not active:
             self.mode = None
             if hovered:
-                corners = [a, b, ImVec2(a.x, b.y), ImVec2(b.x, a.y)]
-                if any(abs(p.x - mouse.x) < 9 and abs(p.y - mouse.y) < 9 for p in corners):
-                    imgui.set_mouse_cursor(imgui.MouseCursor_.resize_nwse)
-                elif a.x <= mouse.x <= b.x and a.y <= mouse.y <= b.y:
+                if self._near(knob, HANDLE_R + 3):
+                    imgui.set_mouse_cursor(imgui.MouseCursor_.hand)
+                elif near:
+                    # diagonal cursor matching the corner's direction from the center
+                    p = quad[near[0]]
+                    nwse = (p.x - center.x) * (p.y - center.y) > 0
+                    imgui.set_mouse_cursor(imgui.MouseCursor_.resize_nwse if nwse else imgui.MouseCursor_.resize_nesw)
+                elif self._near(center, HANDLE_R + 3):
                     imgui.set_mouse_cursor(imgui.MouseCursor_.resize_all)
             return
         d = io.mouse_delta
-        asp = self.app.map_aspect()
         if self.mode == "pan":
             s = self.scale()
             self.cx -= d.x / s
@@ -416,18 +546,37 @@ class RegionPicker:
             r.center_lat, r.center_lon = lat, lon
             self.app.on_region_changed()
             imgui.set_mouse_cursor(imgui.MouseCursor_.resize_all)
+        elif self.mode == "rotate":
+            # angle of the mouse around the center, clockwise from "up" (y points down)
+            ang = math.degrees(math.atan2(mouse.x - center.x, center.y - mouse.y))
+            if io.key_shift:
+                ang = round(ang / 15.0) * 15.0
+            r = self.app.project.region
+            if abs(normalize_deg(ang - r.rotation)) > 1e-6:
+                r.rotation = normalize_deg(ang)
+                self.app.on_region_changed()
+            imgui.set_mouse_cursor(imgui.MouseCursor_.hand)
         elif self.mode in ("resize", "draw"):
+            # The fixed corner (resize) or the start point (draw) stays; the size is measured along
+            # the region's own (rotated) axes.
             fx, fy = self.drag_data
             mx, my = self.s2w(mouse)
-            w = abs(mx - fx)
-            # mercator: aspect in world units ~ aspect in ground units at this latitude
-            # The rectangle always has the output's aspect ratio; the width defines the region.
-            h = w * asp
-            sx = 1 if mx >= fx else -1
-            sy = 1 if my >= fy else -1
-            if w * self.scale() > 6:
-                self._set_region_from_world(fx, fy, fx + sx * w, fy + sy * h)
+            gl = (fx, fy) + g[2:]
+            lx, ly = self._w2l(gl, mx, my)
+            w = abs(lx)
+            h = abs(ly) if not self.app.project.output.lock_aspect else w * self.app.map_aspect()
+            sx = 1 if lx >= 0 else -1
+            sy = 1 if ly >= 0 else -1
+            if w * self.scale() > 6 and h * self.scale() > 6:
+                cx, cy = self._l2w(gl, sx * w / 2, sy * h / 2)
+                self._set_region(cx, cy, w, h)
             imgui.set_mouse_cursor(imgui.MouseCursor_.resize_nwse)
+
+    @staticmethod
+    def _opposite(g, i: int) -> tuple[float, float]:
+        """Local coordinates of the corner opposite corner i (clockwise from the top-left)."""
+        hw, hh = g[2], g[3]
+        return [(hw, hh), (-hw, hh), (-hw, -hh), (hw, -hh)][i]
 
     def _attribution(self, dl):
         """Tile attribution required by the OSM and CARTO tile terms."""

@@ -50,10 +50,22 @@ class DataStatus:
     busy: bool = False
     message: str = "Ready"
     error: str = ""
-    source: str = ""
+    source: str = ""      # where the running job gets its data: a PBF file name or "Overpass API"
+    online: bool = False  # True for Overpass downloads, False for a local .osm.pbf file
     bytes: int = 0
     started: float = 0.0
     groups: list = field(default_factory=list)
+
+    @property
+    def display(self) -> str:
+        """The message with its source while busy, e.g. '<drive> koeln.osm.pbf: Scanning nodes and
+        ways…' or '<cloud> Overpass API: Downloading from overpass-api.de'."""
+        if not (self.busy and self.source):
+            return self.message
+        # imported here: the spawned worker processes import this module and need no GUI fonts
+        from imgui_bundle import icons_fontawesome_6 as fa
+        icon = fa.ICON_FA_CLOUD_ARROW_DOWN if self.online else fa.ICON_FA_HARD_DRIVE
+        return f"{icon} {self.source}: {self.message}"
 
 
 class DataManager:
@@ -148,6 +160,7 @@ class DataManager:
             self._cancel.clear()
             st = self.status
             st.busy, st.error, st.bytes, st.started = True, "", 0, time.time()
+            st.source, st.online, st.message = "", False, "Checking the cache…"
             st.groups = list(missing)
             try:
                 src = self.pbf_for(bbox)
@@ -158,7 +171,8 @@ class DataManager:
                 else:
                     self._from_overpass(bbox, missing)
                 self.version += 1
-                st.message = f"Data ready ({', '.join(GROUP_LABELS[g] for g in missing)})"
+                origin = "Overpass API (online)" if st.online else f"local file {st.source}"
+                st.message = f"Data ready from {origin} ({', '.join(GROUP_LABELS[g] for g in missing)})"
                 self.log(st.message)
             except (overpass.FetchCancelled, InterruptedError):
                 st.message = "Download cancelled"
@@ -176,7 +190,7 @@ class DataManager:
     def _from_overpass(self, bbox, missing: dict[str, list[tuple]]):
         """Download only the uncovered rectangles; groups missing the same rectangle share a query."""
         st = self.status
-        st.source = "Overpass API"
+        st.source, st.online = "Overpass API", True
 
         def prog(n):
             st.bytes = n
@@ -223,7 +237,7 @@ class DataManager:
 
     def _from_pbf(self, path, bbox):
         st = self.status
-        st.source = f"Local file {Path(path).name}"
+        st.source, st.online = Path(path).name, False
         cov = pbf.coverage(path)
         # The scan costs the same for any bbox, so extract a generous area (clipped to the file's
         # coverage): moving or resizing the region nearby then hits the cache.
@@ -232,7 +246,7 @@ class DataManager:
             big = (max(big[0], cov[0]), max(big[1], cov[1]), min(big[2], cov[2]), min(big[3], cov[3]))
         if not bbox_contains(big, bbox):
             big = bbox
-        st.message = f"Extracting from {Path(path).name}…"
+        st.message = "Starting the extraction…"
         ctx = mp.get_context("spawn")
         q = ctx.Queue()
         self._proc = ctx.Process(target=_pbf_worker, args=(path, big, list(ALL_GROUPS), q), daemon=True)

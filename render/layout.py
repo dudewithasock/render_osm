@@ -40,6 +40,23 @@ def page_layout(W: int, H: int, style: dict) -> PageLayout:
     return PageLayout(W, H, u, margin, margin, margin, mw, mh, margin + mh, band_h)
 
 
+def height_for_aspect(W: int, aspect: float, style: dict, lo: int = 16, hi: int = 40000) -> int:
+    """Image height whose map area has the given height/width `aspect` at image width W.
+
+    Margins and the title band depend on the height as well, so this is solved by bisection
+    (the map aspect grows monotonically with the height)."""
+    a, b = float(lo), float(hi)
+    for _ in range(48):
+        m = (a + b) / 2
+        if page_layout(W, int(round(m)), style).aspect < aspect:
+            a = m
+        else:
+            b = m
+    h = int(round((a + b) / 2))
+    # integer heights: take the one whose aspect comes closest
+    return min((h - 1, h, h + 1), key=lambda v: abs(page_layout(W, max(lo, v), style).aspect - aspect))
+
+
 def map_aspect(W: int, H: int, style: dict) -> float:
     """Height/width of the map area: the GUI needs it to know which bbox to download."""
     return page_layout(W, H, style).aspect

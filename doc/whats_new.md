@@ -3,6 +3,26 @@
 Changes in each release of Render OSM, newest first. For how things work inside, see
 [DESIGN.md](DESIGN.md).
 
+## Next release (unreleased)
+
+### Rotated regions and free proportions
+
+* **Rotate the region:** drag the round handle above the region in the Region Picker (Shift snaps
+  to 15°, a double-click on it turns the region upright again), or set the angle under *Output →
+  Image size → Rotation*. The map shows the region upright, so the city is drawn at that angle; the
+  compass turns to keep pointing north, and the coordinate frame and grid follow the slanted
+  meridians and parallels. The rotation is saved with the project (`--rotation` on the command line).
+* **Data area shown:** a rotated region shows a dashed box around it in the picker: the area whose
+  map data is loaded, a bit more than the region itself.
+* **Any proportions:** with *Output → Lock aspect ratio* switched off, resizing the region in the
+  picker changes its shape freely; the image height follows (the width in pixels stays) and the
+  size preset shows *Custom*. The setting is saved with the project.
+* **Moving the region by its center:** the region now moves only by the handle in its center.
+  Dragging anywhere else pans the map, so a region that fills the view no longer gets in the way.
+* **Where the data comes from:** while map data loads, the progress message shows its source: a drive
+  icon and the file name for a local `.osm.pbf` file, a cloud icon and *Overpass API* for an online
+  download. The log names the source when the data is ready.
+
 ## 0.3.1
 
 ### Exporting, previews and offline data
