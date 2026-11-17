@@ -13,6 +13,9 @@ from project import list_projects
 
 from .common import em, reveal, short_path
 
+# The projects folder is listed again at most this often (s) while the panel is shown.
+SCAN_INTERVAL_S = 3.0
+
 
 class ProjectsPanel:
     """Project bar (name, save, open, new) and a horizontally scrolling thumbnail gallery."""
@@ -29,7 +32,7 @@ class ProjectsPanel:
 
     def gui(self):
         app = self.app
-        if time.time() - self._scan_time > 3.0:
+        if time.time() - self._scan_time > SCAN_INTERVAL_S:
             self.items = list_projects(Path(app.settings.projects_dir))
             self._scan_time = time.time()
         p = app.project

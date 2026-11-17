@@ -14,6 +14,10 @@ import skia
 from .style import parse_color
 from .typefaces import font_file
 
+# A city (or town) label is left out when the map is narrower than this (km): the whole map is then
+# inside that place, and the title names it already.
+SKIP_CITY_LABEL_BELOW_KM, SKIP_TOWN_LABEL_BELOW_KM = 12.0, 4.0
+
 # (typeface, synthesize bold, synthesize italic) per (family, bold, italic): loading is not free.
 _TF_CACHE: dict[tuple, tuple[skia.Typeface, bool, bool]] = {}
 
@@ -374,8 +378,7 @@ class LabelPlacer:
             if not name:
                 continue
             rk = int(ranks[i])
-            # A city or town label in the middle of a map of that city is noise; the title already names it.
-            if (rk == 0 and wkm < 12) or (rk == 1 and wkm < 4):
+            if (rk == 0 and wkm < SKIP_CITY_LABEL_BELOW_KM) or (rk == 1 and wkm < SKIP_TOWN_LABEL_BELOW_KM):
                 continue  # the whole map is inside this place; the title names it
             x, y = pr.pts[i]
             if not (self.clip[0] <= x <= self.clip[2] and self.clip[1] <= y <= self.clip[3]):

@@ -9,13 +9,17 @@ from pathlib import Path
 from imgui_bundle import ImVec2, ImVec4, hello_imgui, imgui
 from imgui_bundle import icons_fontawesome_6 as fa
 
-from config import OVERPASS_CACHE_DIR, TILE_CACHE_DIR
-from osm import cache_info
+from config import OVERPASS_CACHE_DIR, PBF_INDEX_DIR, TILE_CACHE_DIR
+from osm import cache_info, duck
 from project import PROJECT_FILE
 
 from .common import ACCENT, GREEN, em, fmt_bytes, help_marker, reveal, short_path
 
 SELECTED_ROW = ImVec4(0.02, 0.4, 0.95, 0.35)  # the Region Picker highlights the area in this blue
+# Rescan intervals (s) while the tab or the picker outlines are shown: the OSM cache folder (a quick
+# directory listing), the saved projects (to tell which areas they use), and the tile and index
+# folders (thousands of files, summed up in a thread).
+CACHE_RESCAN_S, PROJECTS_RESCAN_S, FOLDERS_RESCAN_S = 5, 10, 30
 
 
 def _intersects(a, b) -> bool:
@@ -32,6 +36,7 @@ class CachePanel:
         self.summary: cache_info.CacheSummary | None = None
         self._version = -1
         self.tiles: tuple[int, int] | None = None
+        self.index: tuple[int, int] | None = None  # (bytes, index files) of the DuckDB PBF index folder
         self._tiles_busy = False
         self._tiles_at = 0.0
         self.selected: tuple | None = None  # bbox of the area chosen with Show
@@ -43,7 +48,8 @@ class CachePanel:
     def refresh(self, force: bool = False):
         """Rescan when data changed or every few seconds (a scan takes well under a millisecond)."""
         s = self.summary
-        if force or s is None or self._version != self.app.data.version or time.time() - s.scanned_at > 5:
+        if (force or s is None or self._version != self.app.data.version
+                or time.time() - s.scanned_at > CACHE_RESCAN_S):
             self.summary = cache_info.scan()
             self._version = self.app.data.version
             if self.selected is not None and all(a.bbox != self.selected for a in self.summary.areas):
@@ -63,13 +69,15 @@ class CachePanel:
         def run():
             try:
                 self.tiles = cache_info.dir_size(TILE_CACHE_DIR)
+                size, _files = cache_info.dir_size(PBF_INDEX_DIR)
+                self.index = (size, len(duck.index_files()))
             finally:
                 self._tiles_busy = False
         threading.Thread(target=run, daemon=True).start()
 
     def _project_centers(self) -> list[tuple[str, float, float]]:
         """(name, lat, lon) of saved projects, to tell which areas they use (re-read every 10 s)."""
-        if time.time() - self._projects_at > 10:
+        if time.time() - self._projects_at > PROJECTS_RESCAN_S:
             out = []
             for f in Path(self.app.settings.projects_dir).glob(f"*/{PROJECT_FILE}"):
                 try:
@@ -86,7 +94,7 @@ class CachePanel:
         # Storage on top, the cached areas below. Both sections size to their content and the tab
         # scrolls as a whole, so nothing is cut off in the short bottom dock.
         self.refresh()
-        if self.tiles is None or time.time() - self._tiles_at > 30:
+        if self.tiles is None or time.time() - self._tiles_at > FOLDERS_RESCAN_S:
             self._refresh_tiles()
         self._storage_gui()
         self._areas_gui()
@@ -108,8 +116,33 @@ class CachePanel:
                     "interrupted downloads. They are never used again and can always be removed.")
         tb, tn = self.tiles if self.tiles else (None, None)
         self._storage_row("Map tiles", TILE_CACHE_DIR, tb, tn, "tiles")
+        ib, in_ = self.index if self.index else (None, None)
+        self._storage_row("PBF index", PBF_INDEX_DIR, ib, in_, "files")
+        imgui.table_next_column()
+        imgui.begin_disabled(not ib)
+        if imgui.small_button(f"{fa.ICON_FA_TRASH} Delete##index"):
+            self.confirm = "index"
+        imgui.end_disabled()
         imgui.end_table()
+        self._index_option()
 
+    def _index_option(self):
+        """Checkbox for the DuckDB index of local .osm.pbf files (Settings: pbf_index)."""
+        st = self.app.settings
+        ok = duck.available()
+        imgui.begin_disabled(not ok)
+        _, st.pbf_index = imgui.checkbox("Index local .osm.pbf files with DuckDB (faster)", st.pbf_index and ok)
+        imgui.end_disabled()
+        if not ok:
+            imgui.same_line()
+            imgui.text_disabled("needs: pip install duckdb")
+        help_marker("Off: every new area is read by scanning the whole file (about half a minute for a "
+                    "225 MB district file); nothing else is stored.\n\n"
+                    "On: the file is imported once into a DuckDB database (about 10 s), and every area "
+                    "after that loads in about a second. The database takes about twice the file's size "
+                    "(Köln district, 225 MB: ~460 MB); DuckDB's spatial extension (~80 MB) is downloaded "
+                    "once for the import. Both are stored in the PBF index folder shown above and can be "
+                    "deleted at any time; the app then scans the file again.")
     def _areas_gui(self):
         s = self.summary
         imgui.separator_text(f"{fa.ICON_FA_MAP} Cached areas ({len(s.areas)})")
@@ -129,7 +162,8 @@ class CachePanel:
         imgui.table_next_column()
         imgui.text(fmt_bytes(size) if size is not None else "…")
         imgui.table_next_column()
-        imgui.text_disabled(f"{count:,} {unit}" if count is not None else "")
+        if count is not None:
+            imgui.text_disabled(f"{count:,} {unit if count != 1 else unit.removesuffix('s')}")
 
     def _areas_table(self, areas):
         app = self.app
@@ -192,7 +226,12 @@ class CachePanel:
         if not opened:
             return
         c = self.confirm
-        if c == "stale":
+        if c == "index":
+            ib = self.index[0] if self.index else 0
+            imgui.text(f"Delete the DuckDB index of the local .osm.pbf files ({fmt_bytes(ib)})?")
+            imgui.text_disabled("It is built again (about 10 s per file) when the option is on and a\n"
+                                "region needs data from a local file; cached areas are not affected.")
+        elif c == "stale":
             imgui.text(f"Remove {len(self.summary.stale)} stale files ({fmt_bytes(self.summary.stale_bytes)})?")
             imgui.text_disabled("Old parse caches and leftovers of interrupted downloads; nothing is lost.")
         elif c is not None:
@@ -209,8 +248,13 @@ class CachePanel:
                                                "stored map data:\nit has to be downloaded again. Save the "
                                                "project with map data first to keep an offline copy.")
         if imgui.button("Delete", ImVec2(em(6), 0)):
-            files = self.summary.stale if c == "stale" else (c.files if c is not None else [])
+            if c == "index":
+                files = [p for p in PBF_INDEX_DIR.rglob("*") if p.is_file()]
+            else:
+                files = self.summary.stale if c == "stale" else (c.files if c is not None else [])
             freed = cache_info.delete(files)
+            if c == "index":
+                self._refresh_tiles()
             self.app.data.invalidate()
             self.app.restore_project_data(force=True)  # the open project's part comes back offline
             self.refresh(force=True)

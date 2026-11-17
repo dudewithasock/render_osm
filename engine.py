@@ -18,6 +18,16 @@ from pathlib import Path
 
 import numpy as np
 
+# Parsed layer files kept in the engine's memory (least recently used dropped): enough for a few
+# regions with all their cache pieces, so moving back and forth needs no re-parsing.
+PARSED_FILES_MAX = 40
+# Export file settings: JPEG quality (94: no visible artefacts at about half the PNG size) and PNG
+# compression level (4: much faster than 9 for poster sizes, ~10 % larger files).
+JPEG_QUALITY = 94
+PNG_COMPRESS_LEVEL = 4
+# The listener thread wakes up this often (s) to notice that the engine process has died.
+LISTEN_POLL_S = 0.5
+
 
 # ============================================================================================= worker side
 def _worker_main(cmd_q, res_q, current_preview, export_cancel):  # pragma: no cover - runs in subprocess
@@ -44,7 +54,7 @@ def _worker_main(cmd_q, res_q, current_preview, export_cancel):  # pragma: no co
                     parsed.move_to_end(key)
                 else:
                     parsed[key] = parse.parse_file(Path(path), group)
-                    while len(parsed) > 40:
+                    while len(parsed) > PARSED_FILES_MAX:
                         parsed.popitem(last=False)
                 dicts.append(parsed[key])
         return parse.merge_layers(dicts)
@@ -122,9 +132,9 @@ def _save_image(img: np.ndarray, path: str, dpi: int):
     im = Image.fromarray(img[..., :3] if p.suffix.lower() in (".jpg", ".jpeg") else img)
     kw = {"dpi": (dpi, dpi)}
     if p.suffix.lower() in (".jpg", ".jpeg"):
-        kw["quality"] = 94
+        kw["quality"] = JPEG_QUALITY
     elif p.suffix.lower() == ".png":
-        kw["compress_level"] = 4
+        kw["compress_level"] = PNG_COMPRESS_LEVEL
     im.save(p, **kw)
 
 
@@ -187,7 +197,7 @@ class EngineClient:
         """Listener thread: blocks on the result queue so the GUI thread never waits on a pipe."""
         while self._alive:
             try:
-                msg = self.res_q.get(timeout=0.5)
+                msg = self.res_q.get(timeout=LISTEN_POLL_S)
             except queue.Empty:
                 if not self.proc.is_alive() and self._alive:
                     self.events.put({"type": "error", "job": -1, "error": "Render engine stopped unexpectedly"})

@@ -4,9 +4,14 @@ from __future__ import annotations
 from imgui_bundle import ImVec2, imgui
 from imgui_bundle import icons_fontawesome_6 as fa
 
-from project import SIZE_PRESETS
+from geo import UPRIGHT_EPS_DEG, normalize_deg
+from project import MAX_DPI, MAX_IMAGE_PX, MIN_DPI, MIN_IMAGE_PX, SIZE_PRESETS
 
-from .common import ACCENT, em, help_marker
+from .common import ACCENT, FULL_SCALE, em, help_marker
+
+# Above this many megapixels, warn that a full render needs a lot of memory (the effects allocate
+# several full-size float images).
+LARGE_RENDER_MP = 40
 
 
 class OutputPanel:
@@ -31,7 +36,7 @@ class OutputPanel:
         imgui.set_next_item_width(em(4.5))
         c, w = imgui.input_int("##w", o.width, 0, 0)
         if c:
-            o.width = max(256, min(20000, w))
+            o.width = max(MIN_IMAGE_PX, min(MAX_IMAGE_PX, w))
             changed = True
         imgui.same_line()
         imgui.text("×")
@@ -39,7 +44,7 @@ class OutputPanel:
         imgui.set_next_item_width(em(4.5))
         c, h = imgui.input_int("px##h", o.height, 0, 0)
         if c:
-            o.height = max(256, min(20000, h))
+            o.height = max(MIN_IMAGE_PX, min(MAX_IMAGE_PX, h))
             changed = True
         imgui.same_line()
         if imgui.button("Swap"):
@@ -48,12 +53,33 @@ class OutputPanel:
         imgui.set_next_item_width(em(4.5))
         c, d = imgui.input_int("DPI", o.dpi, 0, 0)
         if c:
-            o.dpi = max(30, min(1200, d))
+            o.dpi = max(MIN_DPI, min(MAX_DPI, d))
         imgui.same_line()
         imgui.text_disabled(f"= {o.width / o.dpi * 2.54:.1f} × {o.height / o.dpi * 2.54:.1f} cm")
-        # Effects allocate several full-size float images; warn before a render runs out of memory.
+        _, o.lock_aspect = imgui.checkbox("Lock aspect ratio", o.lock_aspect)
+        imgui.set_item_tooltip("On: resizing the region in the Region Picker keeps the image's proportions.\n"
+                               "Off: the region can take any shape; the image height follows it (the width\n"
+                               "in pixels stays), and the size preset shows Custom.")
+        # Rotation belongs to the region (saved with it); it is set here because it decides how the
+        # map sits in the image.
+        r = app.project.region
+        imgui.set_next_item_width(-em(7.5))
+        c, rot = imgui.slider_float("Rotation", float(r.rotation), -180.0, 180.0, "%.1f°")
+        if c:
+            r.rotation = normalize_deg(rot)
+            app.on_region_changed()
+        imgui.set_item_tooltip("Turns the region clockwise on the map; the image shows it upright and the\n"
+                               "compass points to true north. Also: drag the round handle above the region\n"
+                               "in the Region Picker (Shift: 15° steps). Cmd/Ctrl+click to type a value.")
+        imgui.same_line()
+        imgui.begin_disabled(abs(r.rotation) < UPRIGHT_EPS_DEG)
+        if imgui.small_button("0°"):
+            r.rotation = 0.0
+            app.on_region_changed()
+        imgui.end_disabled()
+        imgui.set_item_tooltip("Upright again (north up)")
         mp = o.width * o.height / 1e6
-        if mp > 40:
+        if mp > LARGE_RENDER_MP:
             imgui.text_colored(ACCENT, f"{fa.ICON_FA_TRIANGLE_EXCLAMATION} {mp:.0f} MP: full renders need lots of RAM")
         if changed:
             app.on_output_changed()
@@ -88,7 +114,7 @@ class OutputPanel:
             app.export_dialog()
         imgui.set_item_tooltip("Save the image shown in the Map view as it is: the preview, or the full render after\nFull Render (the DPI is scaled with the preview, so the print size stays the same)")
         if app.image is not None:
-            kind = "full render" if app.image_scale >= 0.999 else f"preview at {app.image_scale * 100:.0f} %"
+            kind = "full render" if app.image_scale >= FULL_SCALE else f"preview at {app.image_scale * 100:.0f} %"
             h, w = app.image.shape[:2]
             imgui.text_disabled(f"Exports the {kind}: {w}×{h} px")
         if app.export_busy():

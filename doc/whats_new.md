@@ -3,6 +3,37 @@
 Changes in each release of Render OSM, newest first. For how things work inside, see
 [DESIGN.md](DESIGN.md).
 
+## 0.4.0
+
+### Rotated regions and free proportions
+
+* **Rotate the region:** drag the round handle above the region in the Region Picker (Shift snaps
+  to 15°, a double-click on it turns the region upright again), or set the angle under *Output →
+  Image size → Rotation*. The map shows the region upright, so the city is drawn at that angle; the
+  compass turns to keep pointing north, and the coordinate frame and grid follow the slanted
+  meridians and parallels. The rotation is saved with the project (`--rotation` on the command line).
+* **Data area shown:** a rotated region shows a dashed box around it in the picker: the area whose
+  map data is loaded, a bit more than the region itself.
+* **Any proportions:** with *Output → Lock aspect ratio* switched off, resizing the region in the
+  picker changes its shape freely; the image height follows (the width in pixels stays) and the
+  size preset shows *Custom*. The setting is saved with the project.
+* **Moving the region by its center:** the region now moves only by the handle in its center.
+  Dragging anywhere else pans the map, so a region that fills the view no longer gets in the way.
+* **Where the data comes from:** while map data loads, the progress message shows its source: a drive
+  icon and the file name for a local `.osm.pbf` file, a cloud icon and *Overpass API* for an online
+  download. The log names the source when the data is ready.
+
+### Faster local map data
+
+* **Faster file scan:** reading a new area from a local `.osm.pbf` file takes about a third less time
+  (Köln district: ~35 s instead of ~50 s), and the cached area keeps only what touches it: about a
+  third of the disk space for the same map.
+* **Optional DuckDB index:** in the Cache tab, *Index local .osm.pbf files with DuckDB* imports a file
+  once (about 10 s) and then loads any area of it in about a second. The index takes about twice
+  the file's size (Köln: ~460 MB, plus a one-time ~80 MB download of DuckDB's spatial extension) and
+  can be deleted in the Cache tab; with the option off, the app scans the file as before. Needs the
+  `duckdb` package (`pip install -r requirements.txt`).
+
 ## 0.3.1
 
 ### Exporting, previews and offline data

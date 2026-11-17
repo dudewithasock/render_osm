@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from config import AppSettings, ensure_dirs
-from geo import Region, expand_bbox
+from geo import Region, expand_bbox, normalize_deg
 from osm import overpass, parse, pbf
 from osm.layers import groups_for_layers
 from project import Project, load_project
@@ -30,13 +30,30 @@ def _fetch(bbox, groups, settings: AppSettings, core=None) -> dict[str, list[str
         if settings.data_source != "overpass" and pbf.available():
             src = next((f for f in settings.pbf_files if Path(f).is_file() and pbf.covers(f, bbox)), None)
         if src:
-            print(f"Extracting {len(missing)} group(s) from {src} …", flush=True)
-            # Extract a generous area (clipped to the file's coverage) so nearby renders hit the cache.
-            big = expand_bbox(bbox, frac=0.6, snap=0.01)
+            from osm import duck
+            use_index = settings.pbf_index and duck.available()
+            how = "the DuckDB index of" if use_index else ""
+            print(f"Extracting {len(missing)} group(s) from {how} {src} …", flush=True)
+            # A generous area (clipped to the file's coverage) so nearby renders hit the cache; with the
+            # index (about a second per area) a smaller one, as in the GUI.
+            if use_index:
+                big = expand_bbox(bbox, frac=duck.INDEX_AREA_MARGIN, snap=duck.INDEX_AREA_SNAP_DEG)
+            else:
+                big = expand_bbox(bbox, frac=pbf.SCAN_AREA_MARGIN, snap=pbf.SCAN_AREA_SNAP_DEG)
             cov = pbf.coverage(src)
             if cov:
                 big = (max(big[0], cov[0]), max(big[1], cov[1]), min(big[2], cov[2]), min(big[3], cov[3]))
-            pbf.extract(src, big, progress=lambda m: print("  " + m, flush=True))
+            say = (lambda m: print("  " + m, flush=True))
+            try:
+                if use_index:
+                    duck.extract(src, big, progress=say)
+                else:
+                    pbf.extract(src, big, progress=say)
+            except RuntimeError as ex:
+                if not use_index:
+                    raise
+                print(f"  The DuckDB index failed ({ex}); scanning the file instead", flush=True)
+                pbf.extract(src, big, progress=say)
         else:
             by_rect: dict[tuple, list[str]] = {}
             for g, rects in missing.items():
@@ -56,6 +73,8 @@ def main(argv: list[str] | None = None):
     ap.add_argument("--lon", type=float)
     ap.add_argument("--width-km", type=float, default=3.0)
     ap.add_argument("--name", default="")
+    ap.add_argument("--rotation", type=float, default=None,
+                    help="turn the region clockwise by this many degrees (the map shows it upright)")
     ap.add_argument("--style", default=None, help="built-in style name: " + ", ".join(p["name"] for p in S.PRESETS))
     ap.add_argument("--size", default=None, help="WIDTHxHEIGHT in pixels, e.g. 3508x4961")
     ap.add_argument("--dpi", type=int, default=None)
@@ -73,6 +92,8 @@ def main(argv: list[str] | None = None):
         proj = Project()
         proj.region = Region(a.lat, a.lon, a.width_km, a.name)
         proj.name = a.name or "map"
+    if a.rotation is not None:
+        proj.region.rotation = normalize_deg(a.rotation)
     if a.style:
         if a.style not in S.PRESET_BY_NAME:
             ap.error(f"unknown style {a.style!r}")

@@ -83,15 +83,15 @@ class WindowMixin:
         busy = self.job is not None or self.data.status.busy
         if busy:
             if self.data.status.busy:
-                msg = self.data.status.message
+                msg = self.data.status.display
                 frac = None
             else:
                 msg = self.progress_msg or "Rendering"
                 frac = self.progress if self.job is not None else None
-            w = min(size.x - 40, 360)
+            w = min(size.x - 40, 460)
             p0 = ImVec2(origin.x + (size.x - w) / 2, origin.y + size.y - 46)
             dl.add_rect_filled(p0, ImVec2(p0.x + w, p0.y + 34), col(ImVec4(0.08, 0.08, 0.1, 0.85)), 8)
-            dl.add_text(ImVec2(p0.x + 12, p0.y + 4), col(ImVec4(1, 1, 1, 0.95)), msg[:60])
+            dl.add_text(ImVec2(p0.x + 12, p0.y + 4), col(ImVec4(1, 1, 1, 0.95)), msg[:72])
             bar0 = ImVec2(p0.x + 12, p0.y + 23)
             bw = w - 24
             dl.add_rect_filled(bar0, ImVec2(bar0.x + bw, bar0.y + 4), col(ImVec4(1, 1, 1, 0.15)), 2)
@@ -115,7 +115,7 @@ class WindowMixin:
         ds = self.data.status
         if ds.busy:
             spin = "|/-\\"[int(time.time() * 8) % 4]
-            imgui.text(f"{spin} {ds.message[:70]}")
+            imgui.text(f"{spin} {ds.display[:90]}")
         elif ds.error:
             imgui.text_colored(ImVec4(1, 0.45, 0.4, 1), f"{fa.ICON_FA_TRIANGLE_EXCLAMATION} {ds.error[:90]}")
         else:
@@ -231,11 +231,13 @@ class WindowMixin:
                          ("F or 0  /  1", "fit  /  actual pixels"), ("+ / -", "zoom"), ("Arrow keys", "pan"),
                          ("R  /  Shift+R", "render preview / full resolution"),
                          ("Cmd+S / Cmd+O / Cmd+E", "save / open / export"),
-                         ("Picker: drag rectangle", "move region"), ("Picker: drag corner", "resize region"),
+                         ("Picker: drag center handle", "move region"), ("Picker: drag corner", "resize region"),
+                         ("Picker: drag round handle", "rotate (Shift: 15° steps)"),
+                         ("Picker: double-click round handle", "rotation back to 0°"),
                          ("Picker: Shift-drag / right-drag", "draw new region"),
                          ("Picker: double-click", "center region here")):
                 imgui.text(a)
-                imgui.same_line(em(19))
+                imgui.same_line(em(21))
                 imgui.text_disabled(b)
             imgui.end_popup()
         if self._show_about:

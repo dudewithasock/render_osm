@@ -32,6 +32,13 @@ class RenderCancelled(Exception):
 
 # Drawing order within a stage: big, low-importance areas first so smaller, more important
 # ones (parks over grass, forest last for its pattern) end up on top.
+# "Scale lines with map extent": line widths × (AUTO_LINE_REF_KM / width km) ^ AUTO_LINE_EXP, kept
+# within AUTO_LINE_RANGE. A 10 km map is then not a solid block of roads and a 1 km map not spidery;
+# the exponent keeps the change gentle.
+AUTO_LINE_REF_KM = 2.5
+AUTO_LINE_EXP = 0.4
+AUTO_LINE_RANGE = (0.4, 1.8)
+
 LANDUSE_ORDER = ["farmland", "residential", "commercial", "industrial", "parking", "cemetery"]
 GREEN_ORDER = ["grass", "sand", "wetland", "parks", "sports", "forest"]
 
@@ -51,11 +58,10 @@ class Renderer(TransportMixin):
         self.lay = page_layout(self.W, self.H, self.st)
         self.u = self.lay.u
         self.frame = MapFrame(region, self.lay.map_w, self.lay.map_h, self.lay.map_x, self.lay.map_y)
-        # Line widths shrink for wide regions and grow for close-ups, so a 10 km map is not a solid
-        # block of roads and a 1 km map does not look spidery. The exponent keeps the change gentle.
         auto = 1.0
         if self.st["auto_scale"]:
-            auto = min(1.8, max(0.4, (2.5 / max(0.05, region.width_km)) ** 0.4))
+            lo, hi = AUTO_LINE_RANGE
+            auto = min(hi, max(lo, (AUTO_LINE_REF_KM / max(0.05, region.width_km)) ** AUTO_LINE_EXP))
         self.auto = auto
         self.lw = self.u * float(self.st["line_scale"]) * auto
         self.seed = int(self.st["seed"])

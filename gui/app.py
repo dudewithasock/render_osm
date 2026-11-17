@@ -16,16 +16,17 @@ from imgui_bundle import portable_file_dialogs as pfd
 
 from config import APP_TITLE, SESSION_FILE, USER_STYLES_DIR, AppSettings, ensure_dirs
 from engine import EngineClient
-from geo import MapFrame, Region, expand_bbox, merc, unmerc
+from geo import MAX_WIDTH_KM, MIN_WIDTH_KM, MapFrame, Region, expand_bbox, merc, unmerc
 from osm import bundle, pbf
 from osm.layers import groups_for_layers
-from project import Project, delete_project, load_project, save_project
+from project import MAX_IMAGE_PX, MIN_IMAGE_PX, Project, delete_project, load_project, save_project
 from render import style as S
-from render.layout import page_layout
+from render.layout import height_for_aspect, page_layout
 
 from . import texture
 from .map_view import MapView
 from .panels.cache import CachePanel
+from .panels.common import FULL_SCALE
 from .panels.layers import LayersPanel
 from .panels.output import OutputPanel
 from .panels.projects import ProjectsPanel
@@ -34,6 +35,18 @@ from .panels.style import StylePanel
 from .region_picker import RegionPicker
 from .services import DataManager, GeoSearch
 from .window import WindowMixin
+
+# Auto-render waits until nothing has changed for this long (s): dragging a slider sends one render
+# when the user pauses, not one per frame.
+AUTO_RENDER_DEBOUNCE_S = 0.3
+# Automatic region names: asked for once the region has rested this long (s); a failed lookup is
+# retried once after NAME_RETRY_S.
+NAME_DEBOUNCE_S = 1.2
+NAME_RETRY_S = 10.0
+# A place found by search sets the map width to its extent, kept within this range (km).
+PLACE_WIDTH_KM = (0.4, 30.0)
+# Smallest preview image side (px), however low the preview quality.
+MIN_PREVIEW_PX = 64
 
 
 def log(msg: str, error: bool = False):
@@ -136,6 +149,15 @@ class App(WindowMixin):
         o = self.project.output
         return page_layout(o.width, o.height, self.project.style).aspect
 
+    def set_map_aspect(self, aspect: float):
+        """Give the map area a new height/width ratio by changing the image height (the width in
+        pixels stays). Used when the region is resized freely (aspect ratio unlocked)."""
+        o = self.project.output
+        h = max(MIN_IMAGE_PX, min(MAX_IMAGE_PX, height_for_aspect(o.width, aspect, self.project.style)))
+        if h != o.height:
+            o.height = h
+            self.on_output_changed()
+
     def region_bbox(self):
         """(s, w, n, e) of the area the map shows."""
         return self.project.region.bbox(self.map_aspect())
@@ -226,7 +248,7 @@ class App(WindowMixin):
             s, w, n, e = place.bbox
             from geo import haversine_m
             wkm = haversine_m(place.lat, w, place.lat, e) / 1000.0
-            r.width_km = max(0.4, min(30.0, wkm))
+            r.width_km = max(PLACE_WIDTH_KM[0], min(PLACE_WIDTH_KM[1], wkm))
         r.name = place.name.split(",")[0].strip()
         r.name_auto = True
         self.on_region_changed(reframe=True)
@@ -240,6 +262,7 @@ class App(WindowMixin):
         picker when both are visible. The new region keeps the output's aspect ratio and is the
         largest one that fits inside the visible area."""
         picker_frame, view_frame = self.picker.last_frame, self.view.last_frame
+        r = self.project.region
         if picker_frame >= 0 and picker_frame >= view_frame:
             s, w, n, e = self.picker.visible_bbox()
             source = "Region Picker"
@@ -256,21 +279,31 @@ class App(WindowMixin):
             if x1 - x0 < 2 or y1 - y0 < 2:
                 log("The visible part of the image contains no map", error=True)
                 return
+            # The image shows the rendered region upright: the visible rect is a rectangle turned by
+            # that region's rotation, so the new region takes the same rotation and fits in image space.
             fr = MapFrame(self._render_region, lay.map_w, lay.map_h, lay.map_x, lay.map_y)
-            w, n = fr.unproject(x0, y0)
-            e, s = fr.unproject(x1, y1)
-            source = "Map view"
-        # Both views are Web Mercator, so take the center in Mercator space and convert the visible
-        # size to ground kilometers with the scale factor at that latitude.
+            lon_c, lat_c = fr.unproject((x0 + x1) / 2, (y0 + y1) / 2)
+            w_px = min(x1 - x0, (y1 - y0) / max(1e-6, self.map_aspect()))
+            r.center_lat, r.center_lon = float(lat_c), float(lon_c)
+            r.rotation = fr.rotation
+            r.width_km = max(MIN_WIDTH_KM, min(MAX_WIDTH_KM, w_px * fr.meters_per_px / 1000.0))
+            self.on_region_changed(reframe=True)
+            log(f"Region set from the Map view: {r.width_km:.2f} km wide")
+            return
+        # The picker is Web Mercator, north up: take the center in Mercator space and convert the
+        # visible size to ground kilometers with the scale factor at that latitude. A rotated region
+        # keeps its rotation and becomes the largest one whose turned rectangle fits in the view.
         mx0, my0 = merc(w, s)
         mx1, my1 = merc(e, n)
         lon_c, lat_c = unmerc((mx0 + mx1) / 2, (my0 + my1) / 2)
         k = 1.0 / math.cos(math.radians(float(lat_c)))
         vis_w_km = abs(float(mx1 - mx0)) / k / 1000.0
         vis_h_km = abs(float(my1 - my0)) / k / 1000.0
-        r = self.project.region
+        asp = max(1e-6, self.map_aspect())
+        a = math.radians(r.rotation)
+        ca, sa = abs(math.cos(a)), abs(math.sin(a))
         r.center_lat, r.center_lon = float(lat_c), float(lon_c)
-        r.width_km = max(0.1, min(80.0, min(vis_w_km, vis_h_km / max(1e-6, self.map_aspect()))))
+        r.width_km = max(MIN_WIDTH_KM, min(MAX_WIDTH_KM, min(vis_w_km / (ca + asp * sa), vis_h_km / (sa + asp * ca))))
         # coming from the Map view, move the picker to the new region; from the picker, keep its view
         self.on_region_changed(reframe=source == "Map view")
         log(f"Region set from the {source}: {r.width_km:.2f} km wide")
@@ -291,7 +324,7 @@ class App(WindowMixin):
     def _auto_name(self):
         """Keep an automatic region name in sync with the region's location.
 
-        When the region has not moved for 1.2 s, ask Nominatim (reverse geocoding) for a place name.
+        When the region has not moved for NAME_DEBOUNCE_S, ask Nominatim (reverse geocoding) for a place name.
         Names the user typed are never replaced. The project name follows too while it still equals
         the old region name (i.e. it was never renamed by the user)."""
         r = self.project.region
@@ -305,14 +338,14 @@ class App(WindowMixin):
             if name is None and rkey == key and self._name_retry_key != key:
                 # lookup failed (offline, server busy): retry once for this position, politely later
                 self._name_retry_key, self._named_key = key, None
-                self._name_change = time.time() + 10.0
+                self._name_change = time.time() + NAME_RETRY_S
             if name and r.name_auto and rkey == key and name != r.name:
                 old, r.name = r.name, name
                 if not self.project.name or self.project.name == old:
                     self.project.name = name
                 log(f"Region name: {name}")
         # debounce: one lookup per settled position, not one per frame while dragging
-        if r.name_auto and key != self._named_key and time.time() - self._name_change > 1.2:
+        if r.name_auto and key != self._named_key and time.time() - self._name_change > NAME_DEBOUNCE_S:
             if self.search.reverse(key, r.center_lat, r.center_lon, r.width_km):
                 self._named_key = key
 
@@ -388,7 +421,7 @@ class App(WindowMixin):
         if not force and self.requested == (csig, scale):
             return
         W, H = p.output.width, p.output.height
-        Wp, Hp = max(64, int(round(W * scale))), max(64, int(round(H * scale)))
+        Wp, Hp = max(MIN_PREVIEW_PX, int(round(W * scale))), max(MIN_PREVIEW_PX, int(round(H * scale)))
         files, missing = self.map_files()
         if missing and self.restore_project_data():  # the project's stored data first: offline
             files, missing = self.map_files()
@@ -429,7 +462,7 @@ class App(WindowMixin):
             # The credit was just switched on: the image on screen does not show it yet. Render it at
             # the quality on screen, then save (see _process_engine).
             self._export_rerender = False
-            self.request_render(full=self.image is None or self.image_scale >= 0.999, force=True)
+            self.request_render(full=self.image is None or self.image_scale >= FULL_SCALE, force=True)
             if self.job is not None:
                 self._export_waiting = path
                 self.export_msg = "Rendering with the credit before saving…"
@@ -461,7 +494,7 @@ class App(WindowMixin):
             from engine import _save_image
             try:
                 _save_image(img, path, dpi)
-                kind = "full render" if scale >= 0.999 else f"preview ({scale * 100:.0f} %)"
+                kind = "full render" if scale >= FULL_SCALE else f"preview ({scale * 100:.0f} %)"
                 self._export_result = (True, f"Exported the {kind}, {w}×{h} px at {dpi} dpi, to {path}")
             except Exception as ex:  # noqa: BLE001
                 self._export_result = (False, f"Export failed: {ex}")
@@ -544,14 +577,14 @@ class App(WindowMixin):
         if csig != self._last_sig:
             self._last_sig, self._last_change = csig, now
             return
-        if now - self._last_change <= 0.3:
+        if now - self._last_change <= AUTO_RENDER_DEBOUNCE_S:
             return
         # Nothing to do if the image on screen shows the current content as a full render (never
         # replaced automatically) or as a preview at the current preview quality, or if such a render
         # has already been requested (in flight, waiting for data, or cancelled by the user, who then
         # decides). Changing the preview quality therefore re-renders a preview in both directions.
         def current(scale):
-            return scale >= 0.999 or abs(scale - self.settings.preview_scale) < 1e-6
+            return scale >= FULL_SCALE or abs(scale - self.settings.preview_scale) < 1e-6
         shown = self.image is not None and self.rendered[0] == csig and current(self.rendered[1])
         coming = self.requested[0] == csig and current(self.requested[1])
         if not shown and not coming:

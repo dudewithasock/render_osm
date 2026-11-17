@@ -31,7 +31,28 @@ class FetchError(Exception):
     pass
 
 
-def build_query(groups: str | list[str], bbox, timeout: int = 120) -> str:
+# Version field of OSM/Overpass JSON; the extractors write it into their cache files as well.
+OSM_JSON_VERSION = 0.6
+# Server-side query timeout (s), declared in the query. Below the server default of 180 s: the server
+# admits a query only if its declared limits fit into half of its free resources.
+QUERY_TIMEOUT_S = 120
+# HTTP timeouts (s): connecting, and waiting for data (must exceed the server-side query time).
+CONNECT_TIMEOUT_S, READ_TIMEOUT_S = 15, 300
+# Attempts per endpoint, and the backoff for busy servers: 5, 10, 20, 40, 60 s.
+RETRIES = 3
+BACKOFF_FIRST_S, BACKOFF_MAX_S = 5, 60
+# Overpass usage policy: pause at least this long after HTTP 429 (too many requests).
+RATE_LIMIT_PAUSE_S = 30
+# Pause after a network error (timeout, connection reset) before the next attempt.
+NETWORK_ERROR_PAUSE_S = 2
+# Responses smaller than this are checked for being an HTML error page sent with HTTP 200.
+SNIFF_BYTES = 4096
+# plan(): cached pieces more than this many times larger than the request are not used (parsing
+# them costs more than a small download).
+MAX_PIECE_AREA_RATIO = 40.0
+
+
+def build_query(groups: str | list[str], bbox, timeout: int = QUERY_TIMEOUT_S) -> str:
     """Overpass QL for one or more groups.
 
     No [maxsize] is declared (server default 512 MiB) and the timeout is below the 180 s default:
@@ -170,7 +191,8 @@ def _needed(rect, core) -> bool:
     return i is not None and i[2] - i[0] > _MIN_GAP and i[3] - i[1] > _MIN_GAP
 
 
-def plan(group: str, bbox, max_area_ratio: float = 40.0, core=None) -> tuple[list[Path], list[tuple]]:
+def plan(group: str, bbox, max_area_ratio: float = MAX_PIECE_AREA_RATIO,
+         core=None) -> tuple[list[Path], list[tuple]]:
     """Cached files that together cover `bbox` (newest first) and the rectangles still missing.
 
     Greedy set cover: repeatedly take the cached piece that covers most of the still-missing
@@ -191,7 +213,7 @@ def plan(group: str, bbox, max_area_ratio: float = 40.0, core=None) -> tuple[lis
 
     while missing and cands:
         best = max(cands, key=gain)
-        if gain(best) <= want * 1e-6:
+        if gain(best) <= want * 1e-6:  # nothing left that a piece covers noticeably
             break
         cands.remove(best)
         chosen.append(best)
@@ -204,7 +226,7 @@ def plan(group: str, bbox, max_area_ratio: float = 40.0, core=None) -> tuple[lis
 
 def fetch(query: str, target: Path, endpoint: str | None = None,
           progress: Callable[[int], None] | None = None, status: Callable[[str], None] | None = None,
-          cancel: threading.Event | None = None, retries: int = 3) -> Path:
+          cancel: threading.Event | None = None, retries: int = RETRIES) -> Path:
     """POST an Overpass query and stream the response to `target`. Tries fallback endpoints."""
     target.parent.mkdir(parents=True, exist_ok=True)
     endpoints = [endpoint] if endpoint else []
@@ -222,13 +244,13 @@ def fetch(query: str, target: Path, endpoint: str | None = None,
             tmp = target.with_suffix(f".part{threading.get_ident()}")
             try:
                 say(f"Waiting for {host}…")
-                # timeout=(connect, read): the read timeout must exceed the server-side query time.
-                with requests.post(ep, data={"data": query}, stream=True, timeout=(15, 300),
+                with requests.post(ep, data={"data": query}, stream=True,
+                                   timeout=(CONNECT_TIMEOUT_S, READ_TIMEOUT_S),
                                    headers={"User-Agent": USER_AGENT, "Accept-Encoding": "gzip"}) as r:
                     if r.status_code in (429, 502, 503, 504):  # busy: back off and retry
-                        wait = min(60, 5 * 2 ** min(attempt - 1, 4))  # exponential backoff
+                        wait = min(BACKOFF_MAX_S, BACKOFF_FIRST_S * 2 ** min(attempt - 1, 4))
                         if r.status_code == 429:
-                            wait = max(30, wait)  # usage policy: pause 30 s after a 429
+                            wait = max(RATE_LIMIT_PAUSE_S, wait)
                         last_err = f"{host}: server busy (HTTP {r.status_code})"
                         say(f"{host} busy (HTTP {r.status_code}), retrying in {wait}s")
                         _sleep(wait, cancel)
@@ -248,8 +270,8 @@ def fetch(query: str, target: Path, endpoint: str | None = None,
                             if progress:
                                 progress(total)
                 # Tiny responses are usually HTML error pages served with HTTP 200.
-                head = tmp.read_bytes()[:4096] if total < 4096 else b""
-                if total < 4096 and b'"elements"' not in head:
+                head = tmp.read_bytes()[:SNIFF_BYTES] if total < SNIFF_BYTES else b""
+                if total < SNIFF_BYTES and b'"elements"' not in head:
                     last_err = f"{host}: unexpected response"
                     tmp.unlink(missing_ok=True)
                     break
@@ -267,7 +289,7 @@ def fetch(query: str, target: Path, endpoint: str | None = None,
                 last_err = f"{host}: {type(ex).__name__}"
                 say(f"{last_err}, retrying")
                 tmp.unlink(missing_ok=True)
-                _sleep(2, cancel)
+                _sleep(NETWORK_ERROR_PAUSE_S, cancel)
     raise FetchError(last_err)
 
 

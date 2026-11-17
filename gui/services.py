@@ -22,6 +22,34 @@ import requests
 from config import TILE_CACHE_DIR, TILE_SERVERS, USER_AGENT, AppSettings
 from geo import bbox_contains, expand_bbox
 from osm import overpass, pbf
+from osm.duck import INDEX_AREA_MARGIN, INDEX_AREA_SNAP_DEG
+from osm.duck import available as duck_available
+from osm.pbf import SCAN_AREA_MARGIN, SCAN_AREA_SNAP_DEG
+
+# files_for() results are reused for this long (the panels ask every frame) and at most this many
+# are kept.
+FILES_MEMO_S, FILES_MEMO_MAX = 3.0, 64
+# Overpass: areas larger than this (deg², about 30 km² in central Europe) are downloaded group by
+# group, so each query stays within the server's limits and progress is visible.
+SPLIT_QUERY_AREA_DEG2 = 0.004
+# Writing a project's data bundle may take this long before it is given up (a 24 km region: ~35 s).
+BUNDLE_TIMEOUT_S = 600
+# How often the data loader checks its worker process for messages and cancellation.
+WORKER_POLL_S = 0.25
+# HTTP timeout for Nominatim and map tiles.
+HTTP_TIMEOUT_S = 15
+# Nominatim usage policy: at most one request per second (with a little slack).
+NOMINATIM_INTERVAL_S = 1.1
+# Place search: number of results; reverse geocoding: detail level (16 = streets and quarters).
+SEARCH_RESULTS = 10
+REVERSE_ZOOM = 16
+# Region names: regions narrower than this (km) are named after their quarter, wider ones after the town.
+QUARTER_NAME_BELOW_KM = 1.2
+# Map tiles: the OSM tile policy allows 2 parallel downloads per client; failed tiles are retried
+# after TILE_RETRY_S, cached tiles are reused for TILE_MAX_AGE_S (the policy asks for at least 7 days).
+TILE_WORKERS = 2
+TILE_RETRY_S = 30
+TILE_MAX_AGE_S = 30 * 86400
 from osm.layers import ALL_GROUPS, GROUP_LABELS
 
 
@@ -35,10 +63,15 @@ def _bundle_worker(folder, files, bbox, q):  # pragma: no cover - runs in a subp
         q.put(("error", f"{type(ex).__name__}: {ex}"))
 
 
-def _pbf_worker(path, bbox, groups, q):  # pragma: no cover - runs in a subprocess
-    """Runs in a spawned process: the extraction is Python-heavy and would stall the GUI otherwise."""
+def _pbf_worker(path, bbox, groups, q, use_index=False):  # pragma: no cover - runs in a subprocess
+    """Runs in a spawned process: the scan is Python-heavy (it would stall the GUI otherwise), and the
+    DuckDB index build uses all cores and a lot of memory for a few seconds."""
     try:
-        out = pbf.extract(path, bbox, groups, progress=lambda m: q.put(("msg", m)))
+        if use_index:
+            from osm import duck
+            out = duck.extract(path, bbox, groups, progress=lambda m: q.put(("msg", m)))
+        else:
+            out = pbf.extract(path, bbox, groups, progress=lambda m: q.put(("msg", m)))
         q.put(("done", {g: str(p) for g, p in out.items()}))
     except Exception as ex:  # noqa: BLE001
         q.put(("error", f"{type(ex).__name__}: {ex}"))
@@ -50,10 +83,22 @@ class DataStatus:
     busy: bool = False
     message: str = "Ready"
     error: str = ""
-    source: str = ""
+    source: str = ""      # where the running job gets its data: a PBF file name or "Overpass API"
+    online: bool = False  # True for Overpass downloads, False for a local .osm.pbf file
     bytes: int = 0
     started: float = 0.0
     groups: list = field(default_factory=list)
+
+    @property
+    def display(self) -> str:
+        """The message with its source while busy, e.g. '<drive> koeln.osm.pbf: Scanning nodes and
+        ways…' or '<cloud> Overpass API: Downloading from overpass-api.de'."""
+        if not (self.busy and self.source):
+            return self.message
+        # imported here: the spawned worker processes import this module and need no GUI fonts
+        from imgui_bundle import icons_fontawesome_6 as fa
+        icon = fa.ICON_FA_CLOUD_ARROW_DOWN if self.online else fa.ICON_FA_HARD_DRIVE
+        return f"{icon} {self.source}: {self.message}"
 
 
 class DataManager:
@@ -85,12 +130,12 @@ class DataManager:
         not make a group "missing" (see overpass.plan)."""
         key = (tuple(bbox), tuple(core or ()), tuple(groups), self.version)
         hit = self._memo.get(key)
-        if hit is not None and time.time() - hit[0] < 3.0:
+        if hit is not None and time.time() - hit[0] < FILES_MEMO_S:
             return hit[1]
         plans = self._plan(bbox, groups, core)
         res = ({g: [str(p) for p in paths] for g, (paths, _r) in plans.items() if paths},
                [g for g, (_p, rects) in plans.items() if rects])
-        if len(self._memo) > 64:
+        if len(self._memo) > FILES_MEMO_MAX:
             self._memo.clear()
         self._memo[key] = (time.time(), res)
         return res
@@ -148,6 +193,7 @@ class DataManager:
             self._cancel.clear()
             st = self.status
             st.busy, st.error, st.bytes, st.started = True, "", 0, time.time()
+            st.source, st.online, st.message = "", False, "Checking the cache…"
             st.groups = list(missing)
             try:
                 src = self.pbf_for(bbox)
@@ -158,7 +204,8 @@ class DataManager:
                 else:
                     self._from_overpass(bbox, missing)
                 self.version += 1
-                st.message = f"Data ready ({', '.join(GROUP_LABELS[g] for g in missing)})"
+                origin = "Overpass API (online)" if st.online else f"local file {st.source}"
+                st.message = f"Data ready from {origin} ({', '.join(GROUP_LABELS[g] for g in missing)})"
                 self.log(st.message)
             except (overpass.FetchCancelled, InterruptedError):
                 st.message = "Download cancelled"
@@ -176,7 +223,7 @@ class DataManager:
     def _from_overpass(self, bbox, missing: dict[str, list[tuple]]):
         """Download only the uncovered rectangles; groups missing the same rectangle share a query."""
         st = self.status
-        st.source = "Overpass API"
+        st.source, st.online = "Overpass API", True
 
         def prog(n):
             st.bytes = n
@@ -194,7 +241,7 @@ class DataManager:
             part = f" (area {i}/{len(by_rect)})" if len(by_rect) > 1 else ""
             # Small areas: one combined query (one wait in the server queue). Large areas: one query
             # per group, so each stays within the server's per-query limits and progress is visible.
-            if (rect[2] - rect[0]) * (rect[3] - rect[1]) > 0.004:  # ~ > 30 km^2
+            if (rect[2] - rect[0]) * (rect[3] - rect[1]) > SPLIT_QUERY_AREA_DEG2:
                 for g in groups:
                     say(f"Requesting {GROUP_LABELS[g]}{part}…")
                     overpass.download(g, rect, self.settings.overpass_url, prog, say, self._cancel)
@@ -211,7 +258,7 @@ class DataManager:
             proc = ctx.Process(target=_bundle_worker, args=(folder, files, bbox, q), daemon=True)
             proc.start()
             try:
-                kind, val = q.get(timeout=600)
+                kind, val = q.get(timeout=BUNDLE_TIMEOUT_S)
             except queue.Empty:
                 kind, val = "error", "timed out"
             proc.join(timeout=5)
@@ -223,26 +270,48 @@ class DataManager:
 
     def _from_pbf(self, path, bbox):
         st = self.status
-        st.source = f"Local file {Path(path).name}"
-        cov = pbf.coverage(path)
+        st.source, st.online = Path(path).name, False
+        if self.settings.pbf_index and duck_available():
+            # With the DuckDB index an area takes about a second, so a modest margin is enough (the
+            # cache stays small); the index itself is built once per file.
+            st.source = f"{Path(path).name} (DuckDB index)"
+            try:
+                big = expand_bbox(bbox, frac=INDEX_AREA_MARGIN, snap=INDEX_AREA_SNAP_DEG)
+                self._extract(path, self._clip(path, bbox, big), True)
+                return
+            except (overpass.FetchCancelled, InterruptedError):
+                raise
+            except Exception as ex:  # noqa: BLE001
+                self.log(f"The DuckDB index failed ({ex}); scanning the file instead", error=True)
+                st.source = Path(path).name
         # The scan costs the same for any bbox, so extract a generous area (clipped to the file's
         # coverage): moving or resizing the region nearby then hits the cache.
-        big = expand_bbox(bbox, frac=0.6, snap=0.01)
+        big = expand_bbox(bbox, frac=SCAN_AREA_MARGIN, snap=SCAN_AREA_SNAP_DEG)
+        self._extract(path, self._clip(path, bbox, big), False)
+
+    @staticmethod
+    def _clip(path, bbox, big):
+        """`big` clipped to the file's coverage (from its header); `bbox` if that would not contain it."""
+        cov = pbf.coverage(path)
         if cov:
             big = (max(big[0], cov[0]), max(big[1], cov[1]), min(big[2], cov[2]), min(big[3], cov[3]))
-        if not bbox_contains(big, bbox):
-            big = bbox
-        st.message = f"Extracting from {Path(path).name}…"
+        return big if bbox_contains(big, bbox) else bbox
+
+    def _extract(self, path, big, use_index: bool):
+        """Run the scan or the index query in a worker process and relay its progress messages."""
+        st = self.status
+        st.message = "Starting…"
         ctx = mp.get_context("spawn")
         q = ctx.Queue()
-        self._proc = ctx.Process(target=_pbf_worker, args=(path, big, list(ALL_GROUPS), q), daemon=True)
+        self._proc = ctx.Process(target=_pbf_worker, args=(path, big, list(ALL_GROUPS), q, use_index),
+                                 daemon=True)
         self._proc.start()
         try:
             while True:
                 if self._cancel.is_set():
                     raise InterruptedError()
                 try:
-                    kind, val = q.get(timeout=0.25)
+                    kind, val = q.get(timeout=WORKER_POLL_S)
                 except queue.Empty:
                     if not self._proc.is_alive():
                         raise RuntimeError("PBF extraction process stopped unexpectedly")
@@ -295,7 +364,7 @@ class GeoSearch:
     def _throttle(self):
         """Nominatim policy: at most one request per second (shared by search and reverse lookups)."""
         with self._lock:
-            wait = 1.1 - (time.time() - self._last)
+            wait = NOMINATIM_INTERVAL_S - (time.time() - self._last)
             if wait > 0:
                 time.sleep(wait)
             self._last = time.time()
@@ -303,8 +372,8 @@ class GeoSearch:
     def _run(self, text):
         try:
             self._throttle()
-            r = requests.get(self.URL, params={"q": text, "format": "jsonv2", "limit": 10},
-                             headers={"User-Agent": USER_AGENT}, timeout=15)
+            r = requests.get(self.URL, params={"q": text, "format": "jsonv2", "limit": SEARCH_RESULTS},
+                             headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT_S)
             r.raise_for_status()
             out = []
             for d in r.json():
@@ -340,8 +409,8 @@ class GeoSearch:
             # zoom 16 returns the full address hierarchy (neighbourhood ... city) for the point;
             # no Accept-Language header, so names come in the local language like the map labels
             r = requests.get(self.REVERSE_URL, params={"lat": f"{lat:.6f}", "lon": f"{lon:.6f}",
-                                                       "format": "jsonv2", "zoom": 16},
-                             headers={"User-Agent": USER_AGENT}, timeout=15)
+                                                       "format": "jsonv2", "zoom": REVERSE_ZOOM},
+                             headers={"User-Agent": USER_AGENT}, timeout=HTTP_TIMEOUT_S)
             r.raise_for_status()
             d = r.json()
             name = pick_place_name(d.get("address") or {}, width_km) or d.get("name") or ""
@@ -358,7 +427,7 @@ def pick_place_name(addr: dict, width_km: float) -> str:
     quarter or district for very small ones (a 1 km map of a city center is about its quarter)."""
     town = ("city", "town", "village", "municipality")
     local = ("quarter", "neighbourhood", "suburb", "city_district", "borough", "hamlet")
-    order = local + town if width_km < 1.2 else town + ("suburb", "city_district", "county")
+    order = local + town if width_km < QUARTER_NAME_BELOW_KM else town + ("suburb", "city_district", "county")
     for k in order:
         if addr.get(k):
             return str(addr[k])
@@ -371,8 +440,7 @@ class TileManager:
 
     def __init__(self, settings: AppSettings):
         self.settings = settings
-        # The OSM tile policy allows at most 2 parallel downloads per client.
-        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="tiles")
+        self.pool = ThreadPoolExecutor(max_workers=TILE_WORKERS, thread_name_prefix="tiles")
         self.ready: queue.Queue = queue.Queue()
         self.pending: set = set()
         self.failed: dict = {}
@@ -391,7 +459,7 @@ class TileManager:
             if key in self.pending:
                 return
             # Do not hammer the server for tiles that just failed.
-            if key in self.failed and time.time() - self.failed[key] < 30:
+            if key in self.failed and time.time() - self.failed[key] < TILE_RETRY_S:
                 return
             self.pending.add(key)
         self.pool.submit(self._load, key)
@@ -405,11 +473,11 @@ class TileManager:
             path = TILE_CACHE_DIR / server.replace(" ", "_") / str(z) / str(x) / f"{y}.png"
             data = None
             # Disk cache, reused for 30 days (the tile policy asks clients to cache).
-            if path.exists() and time.time() - path.stat().st_mtime < 30 * 86400:
+            if path.exists() and time.time() - path.stat().st_mtime < TILE_MAX_AGE_S:
                 data = path.read_bytes()
             if data is None:
                 url = TILE_SERVERS[server].format(z=z, x=x, y=y)
-                r = self._session.get(url, timeout=15)
+                r = self._session.get(url, timeout=HTTP_TIMEOUT_S)
                 r.raise_for_status()
                 data = r.content
                 path.parent.mkdir(parents=True, exist_ok=True)

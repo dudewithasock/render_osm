@@ -9,7 +9,7 @@ from pathlib import Path
 
 APP_NAME = "RenderOSM"
 APP_TITLE = "Render OSM"
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 
 # OSM services (Overpass, Nominatim, tile servers) ask clients to identify themselves.
@@ -59,6 +59,7 @@ def _base_dirs() -> tuple[Path, Path, Path]:
 CONFIG_DIR, CACHE_DIR, DEFAULT_PROJECTS_DIR = _base_dirs()
 OVERPASS_CACHE_DIR = CACHE_DIR / "overpass"
 TILE_CACHE_DIR = CACHE_DIR / "tiles"
+PBF_INDEX_DIR = CACHE_DIR / "pbf_index"  # optional DuckDB indexes of local .osm.pbf files (osm/duck.py)
 USER_STYLES_DIR = CONFIG_DIR / "styles"
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
 SESSION_FILE = CONFIG_DIR / "session.json"
@@ -98,6 +99,9 @@ class AppSettings:
     # "auto": use a local .osm.pbf when one covers the region, otherwise Overpass
     data_source: str = "auto"
     pbf_files: list = field(default_factory=list)
+    # Index local .osm.pbf files with DuckDB (osm/duck.py): ~1 s per new area instead of a ~35 s scan,
+    # for about twice the file's size on disk. Off by default (Cache panel checkbox).
+    pbf_index: bool = False
 
     @classmethod
     def load(cls) -> "AppSettings":

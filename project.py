@@ -22,6 +22,12 @@ PROJECT_FILE = "project.json"
 RENDER_FILE = "render.png"
 THUMB_FILE = "thumb.jpg"
 FORMAT_VERSION = 2  # written into project.json; 2: bundled fonts (1: 0.2.0 or earlier, macOS fonts)
+# Output size limits: below 256 px the furniture (title, compass) no longer fits; above 20 000 px a
+# render needs more memory than most machines have (several float images of that size).
+MIN_IMAGE_PX, MAX_IMAGE_PX = 256, 20000
+MIN_DPI, MAX_DPI = 30, 1200
+# Gallery thumbnails: longest side in pixels.
+THUMB_PX = 360
 
 # Pixel sizes for common screens and print formats (pixels = inches × dpi).
 SIZE_PRESETS: list[tuple[str, int, int, int]] = [
@@ -46,9 +52,11 @@ class Output:
     width: int = 3000
     height: int = 2250
     dpi: int = 300
+    # Off: resizing the region in the picker may change its shape; the image height follows.
+    lock_aspect: bool = True
 
     def to_dict(self):
-        return {"width": self.width, "height": self.height, "dpi": self.dpi}
+        return {"width": self.width, "height": self.height, "dpi": self.dpi, "lock_aspect": self.lock_aspect}
 
     @classmethod
     def from_dict(cls, d):
@@ -56,6 +64,7 @@ class Output:
         for k in ("width", "height", "dpi"):
             if k in d:
                 setattr(o, k, int(d[k]))
+        o.lock_aspect = bool(d.get("lock_aspect", True))
         return o
 
 
@@ -139,7 +148,7 @@ def save_project(project: Project, projects_dir: Path, image: np.ndarray | None 
         cv2.imwrite(str(folder / RENDER_FILE), rgb, [cv2.IMWRITE_PNG_COMPRESSION, 3])
         h, w = rgb.shape[:2]
         # The gallery only needs small thumbnails; loading the full render for each card would be slow.
-        k = 360 / max(h, w)
+        k = THUMB_PX / max(h, w)
         thumb = cv2.resize(rgb, (max(1, int(w * k)), max(1, int(h * k))), interpolation=cv2.INTER_AREA)
         cv2.imwrite(str(folder / THUMB_FILE), thumb, [cv2.IMWRITE_JPEG_QUALITY, 88])
     project.path = str(folder)

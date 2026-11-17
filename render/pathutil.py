@@ -11,6 +11,10 @@ import skia
 
 from osm.parse import LayerGeo, _ranges
 
+# Geometry is simplified to this tolerance (pixels) before drawing: invisible at any zoom of the
+# finished image, and it removes most points of detailed outlines in wide maps.
+SIMPLIFY_TOL_PX = 0.35
+
 # SkPath::Verb values as stored in the serialized format.
 _VERB_MOVE, _VERB_LINE, _VERB_CLOSE = 0, 1, 5
 
@@ -55,7 +59,7 @@ class Projected:
     """A LayerGeo projected to pixels, with per-part bounds for culling and simplification."""
     # Built once per layer and render; all later selections (by class, level, ...) only index into it.
 
-    def __init__(self, geo: LayerGeo, project, W: float, H: float, tol: float = 0.35):
+    def __init__(self, geo: LayerGeo, project, W: float, H: float, tol: float = SIMPLIFY_TOL_PX):
         self.geo = geo
         self.W, self.H = W, H
         P = project(geo.pts) if len(geo.pts) else np.zeros((0, 2), np.float32)
